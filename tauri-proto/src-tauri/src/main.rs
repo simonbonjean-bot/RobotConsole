@@ -2,6 +2,7 @@
 
 mod browser;
 mod pty;
+mod snapshot;
 
 fn main() {
     tauri::Builder::default()
@@ -14,6 +15,8 @@ fn main() {
             browser::browser_open,
             browser::browser_bounds,
             browser::browser_close,
+            browser::browser_cover,
+            browser::browser_uncover,
         ])
         .run(tauri::generate_context!())
         .expect("démarrage de l'application");

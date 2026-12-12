@@ -110,6 +110,13 @@ $bmp.Save('${file.replace(/'/g, "''")}')`;
     await ui.js(`document.querySelector('#menu-toggle').click()`);
     await delay(1000);
     capture(app.pid, path.join(shots, 'menu.png'));
+    assert.equal(await ui.js(`!document.querySelector('#menu').hidden && document.querySelector('#browser-slot img')?.naturalWidth > 0`), true, 'Menu ouvert avec l’image de la page');
+    console.log('OK  menu : la page est remplacée par son image');
+    await ui.js(`document.querySelector('#menu-toggle').click()`);
+    await until(() => ui.js(`document.querySelector('#menu').hidden && !document.querySelector('#browser-slot img')`), 'page rétablie');
+    await delay(500);
+    capture(app.pid, path.join(shots, 'retour.png'));
+    console.log('OK  menu fermé : la page revient');
     console.log(`Captures : ${shots}`);
   } finally {
     for (const socket of sockets) socket.close();

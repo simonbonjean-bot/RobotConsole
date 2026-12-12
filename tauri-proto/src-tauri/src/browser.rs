@@ -51,3 +51,26 @@ pub async fn browser_close(app: AppHandle) -> Result<(), String> {
         None => Ok(()),
     }
 }
+
+/// Masque la page et renvoie son image, pour que l'interface HTML puisse passer devant.
+#[tauri::command]
+pub async fn browser_cover(app: AppHandle) -> Result<tauri::ipc::Response, String> {
+    let Some(view) = app.get_webview(LABEL) else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    // Une capture ratée ne doit pas laisser la page devant le menu.
+    let image = crate::snapshot::png(&view).unwrap_or_else(|error| {
+        eprintln!("[navigateur] capture : {error}");
+        Vec::new()
+    });
+    view.hide().map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(image))
+}
+
+#[tauri::command]
+pub async fn browser_uncover(app: AppHandle) -> Result<(), String> {
+    match app.get_webview(LABEL) {
+        Some(view) => view.show().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}

@@ -22,6 +22,24 @@ const bounds = () => {
 };
 const open = (url) => invoke('browser_open', { url, bounds: bounds() });
 $('#bar').addEventListener('submit', (event) => { event.preventDefault(); open($('#url').value).catch((error) => alert(error)); });
-$('#menu-toggle').addEventListener('click', () => { $('#menu').hidden = !$('#menu').hidden; });
+let still = null;
+async function cover() {
+  const bytes = await invoke('browser_cover');
+  if (!bytes.byteLength) return;
+  still = new Image();
+  still.src = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+  await still.decode();
+  $('#browser-slot').append(still);
+}
+async function uncover() {
+  await invoke('browser_uncover');
+  if (still) { URL.revokeObjectURL(still.src); still.remove(); still = null; }
+}
+$('#menu-toggle').addEventListener('click', async () => {
+  const opening = $('#menu').hidden;
+  if (opening) await cover();
+  $('#menu').hidden = !opening;
+  if (!opening) await uncover();
+});
 $('#close').addEventListener('click', () => invoke('browser_close'));
 addEventListener('resize', () => { fit.fit(); invoke('browser_bounds', { bounds: bounds() }); });

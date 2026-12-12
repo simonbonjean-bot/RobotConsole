@@ -2555,6 +2555,9 @@ dependencies = [
  "serde",
  "tauri",
  "tauri-build",
+ "webview2-com",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
