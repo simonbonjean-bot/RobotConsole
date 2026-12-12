@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>RobotConsole — prototype Tauri</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <section id="left"><div id="terminal"></div></section>
+  <section id="right">
+    <form id="bar">
+      <input id="url" value="https://example.com" aria-label="Adresse">
+      <button>Ouvrir</button>
+      <button type="button" id="menu-toggle">Menu d'essai</button>
+      <button type="button" id="close">Fermer</button>
+    </form>
+    <div id="menu" hidden>Ce menu HTML passe-t-il devant la page web ?</div>
+    <div id="browser-slot"></div>
+  </section>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

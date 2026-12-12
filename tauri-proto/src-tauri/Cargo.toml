@@ -1,0 +1,17 @@
+[package]
+name = "robotconsole-tauri"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# "unstable" : nécessaire pour placer un second webview (onglet navigateur) dans la fenêtre.
+tauri = { version = "2", features = ["unstable"] }
+portable-pty = "0.9"
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+strip = true
+lto = true
