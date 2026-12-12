@@ -5,7 +5,8 @@ const { fork } = require('node:child_process');
 const os = require('node:os');
 const path = require('node:path');
 
-module.exports = function createElectron({ root, post, native, exit, multiWindow = false, onWindowOpen = () => {}, onWindowClose = () => {} }) {
+// « unload(window) » laisse la page enregistrer son état avant la destruction (version Tauri).
+module.exports = function createElectron({ root, post, native, exit, unload, onWindowOpen = () => {}, onWindowClose = () => {} }) {
   const windows = [];
   let ids = 0;
 
@@ -51,10 +52,13 @@ module.exports = function createElectron({ root, post, native, exit, multiWindow
   });
 
   class BrowserWindow extends EventEmitter {
-    constructor() {
+    constructor(options = {}) {
       super();
-      if (windows.length && !multiWindow) throw new Error('Les fenêtres multiples ne sont pas encore prises en charge par la version Tauri.');
       const window = this;
+      const { x, y, width = 1400, height = 900, title = 'RobotConsole' } = options;
+      this.title = title;
+      this.bounds = { x, y, width, height };
+      this.normalBounds = this.bounds;
       this.webContents = Object.assign(new EventEmitter(), {
         id: ++ids, session,
         send: (channel, ...args) => { if (!window.isDestroyed()) post(window.webContents.id, { type: 'event', channel, args }); },
@@ -64,20 +68,27 @@ module.exports = function createElectron({ root, post, native, exit, multiWindow
       windows.push(this);
     }
     static getAllWindows() { return [...windows]; }
-    static getFocusedWindow() { return windows[0] || null; }
+    static getFocusedWindow() { return windows.find((window) => window.focused) || windows[0] || null; }
     static fromWebContents(contents) { return windows.find((window) => window.webContents === contents) || null; }
     // Version Tauri : Rust charge déjà l'interface. Serveur : le démon ouvre la page de cette fenêtre.
-    loadFile() { setImmediate(() => { onWindowOpen(this); this.emit('ready-to-show'); }); }
-    show() { native('winShow').catch(() => {}); }
-    focus() { native('winShow').catch(() => {}); }
-    restore() { native('winShow').catch(() => {}); }
-    maximize() { native('winMaximize').catch(() => {}); }
+    loadFile() { setImmediate(() => { onWindowOpen(this); this.opened = true; this.emit('ready-to-show'); }); }
+    // Avant « loadFile », la fenêtre n'existe pas encore côté natif : ses réglages partiront avec elle.
+    native(op, args) { if (this.opened && !this.destroyed) native(op, { window: String(this.webContents.id), ...args }).catch(() => {}); }
+    show() { this.native('winShow'); }
+    focus() { this.native('winShow'); }
+    restore() { this.native('winShow'); }
+    maximize() { this.maximized = true; this.native('winMaximize'); }
+    setTitle(title) { this.title = title; this.native('winTitle', { title }); }
     close() {
-      if (!multiWindow) return native('winClose').catch(() => {});
-      if (this.destroyed) return;
+      if (this.destroyed || this.unloading) return;
       let prevented = false;
       this.emit('close', { preventDefault() { prevented = true; } });
       if (prevented) return;
+      if (!unload) return this.destroy();
+      this.unloading = true;
+      unload(this).finally(() => this.destroy());
+    }
+    destroy() {
       this.destroyed = true;
       windows.splice(windows.indexOf(this), 1);
       onWindowClose(this);
@@ -87,11 +98,11 @@ module.exports = function createElectron({ root, post, native, exit, multiWindow
     }
     isDestroyed() { return !!this.destroyed; }
     isVisible() { return true; }
-    isMinimized() { return false; }
-    isMaximized() { return false; }
-    getBounds() { return { x: 0, y: 0, width: 1400, height: 900 }; }
-    getNormalBounds() { return this.getBounds(); }
-    setAppDetails() {} removeMenu() {} setTitleBarOverlay() {} setTitle() {} setBackgroundColor() {}
+    isMinimized() { return !!this.minimized; }
+    isMaximized() { return !!this.maximized; }
+    getBounds() { return { x: 0, y: 0, ...JSON.parse(JSON.stringify(this.bounds)) }; }
+    getNormalBounds() { return { ...this.normalBounds }; }
+    setAppDetails() {} removeMenu() {} setTitleBarOverlay() {} setBackgroundColor() {}
   }
 
   const dialog = {
@@ -123,7 +134,8 @@ module.exports = function createElectron({ root, post, native, exit, multiWindow
       showItemInFolder: (file) => { native('showItem', { path: file }).catch((error) => console.error('[shell]', error.message)); },
       trashItem: (file) => native('trash', { path: file }),
     },
-    screen: { getAllDisplays: () => [] },
+    // Rust vérifie, à l'ouverture, que la position demandée est sur un écran branché.
+    screen: { getAllDisplays: () => [{ bounds: { x: -1e6, y: -1e6, width: 2e6, height: 2e6 } }] },
     Menu: { setApplicationMenu() {}, buildFromTemplate: () => ({ popup() {} }) },
     safeStorage: { isEncryptionAvailable: () => false },
     powerMonitor: new EventEmitter(),

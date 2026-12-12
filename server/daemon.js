@@ -306,7 +306,7 @@ async function start() {
   browser = new Headless({ profile: path.join(userData, 'headless') });
   web = await require('./web')({ onPage, onSync });
   core = require('../tauri/host/core')({
-    post, answer, native, multiWindow: true, onWindowOpen: register, onWindowClose: unregister,
+    post, answer, native, onWindowOpen: register, onWindowClose: unregister,
     exit: async () => { await browser.stop(); web.close(); control.close(); setTimeout(() => process.exit(0), 100); },
   });
   setImmediate(started);

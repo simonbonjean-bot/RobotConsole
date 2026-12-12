@@ -1,6 +1,6 @@
 //! Fonctions natives demandées par Node : dialogues, presse-papiers, corbeille, ouverture de fichiers.
 
-use crate::host::Host;
+use crate::host::{self, Host};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{path::PathBuf, thread};
@@ -57,7 +57,8 @@ fn flag(args: &Value, key: &str) -> bool {
 
 fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
     let fail = |e: &dyn std::fmt::Display| e.to_string();
-    let window = || app.get_webview_window("main").ok_or("fenêtre fermée".to_string());
+    let label = || host::label(text(args, "window"));
+    let window = || app.get_webview_window(&label()).ok_or("fenêtre fermée".to_string());
     match op {
         "clipboardRead" => {
             let mut clipboard = arboard::Clipboard::new().map_err(|e| fail(&e))?;
@@ -124,6 +125,14 @@ fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
             };
             Ok(json!(index))
         }
+        "winOpen" => {
+            crate::window::open(app, &label(), args)?;
+            Ok(Value::Null)
+        }
+        "winTitle" => {
+            window()?.set_title(text(args, "title")).map_err(|e| fail(&e))?;
+            Ok(Value::Null)
+        }
         "winShow" => {
             let window = window()?;
             window.unminimize().and_then(|()| window.show()).and_then(|()| window.set_focus()).map_err(|e| fail(&e))?;
@@ -133,8 +142,9 @@ fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
             window()?.maximize().map_err(|e| fail(&e))?;
             Ok(Value::Null)
         }
-        "winClose" => {
-            window()?.close().map_err(|e| fail(&e))?;
+        "winDestroy" => {
+            app.state::<Host>().forget(&label());
+            window()?.destroy().map_err(|e| fail(&e))?;
             Ok(Value::Null)
         }
         _ => Err(format!("fonction native inconnue : {op}")),

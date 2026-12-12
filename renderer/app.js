@@ -3387,7 +3387,8 @@
   // Écran de chargement (#boot, dans index.html) : visible dès le premier rendu, retiré une fois l'état restauré.
   const bootEl = document.getElementById('boot');
   const bootStep = (txt) => { const el = document.getElementById('boot-step'); if (el) el.textContent = txt; };
-  const nextPaint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  // Une fenêtre masquée ou réduite ne se redessine pas : la restauration ne doit pas l'attendre indéfiniment.
+  const nextPaint = () => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 250); });
   let bootDone = false;
   function hideBoot() {
     if (bootDone || !bootEl) return;

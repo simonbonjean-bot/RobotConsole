@@ -8,8 +8,8 @@ const createElectron = require('./electron-shim');
 const root = path.join(__dirname, '..', '..');
 
 // post(windowId, message) et answer(windowId, id, texte) envoient vers l'interface d'une fenêtre.
-module.exports = function createCore({ post, answer, native, exit, multiWindow, onWindowOpen, onWindowClose }) {
-  const electron = createElectron({ root, post, native, exit, multiWindow, onWindowOpen, onWindowClose });
+module.exports = function createCore({ post, answer, native, exit, unload, onWindowOpen, onWindowClose }) {
+  const electron = createElectron({ root, post, native, exit, unload, onWindowOpen, onWindowClose });
   const load = Module._load;
   Module._load = function (request, ...rest) { return request === 'electron' ? electron : load.call(this, request, ...rest); };
 

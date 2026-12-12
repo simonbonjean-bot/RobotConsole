@@ -4,6 +4,7 @@ mod assets;
 mod host;
 mod native;
 mod remote;
+mod window;
 
 use std::{
     path::PathBuf,
@@ -11,7 +12,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 /// Dossier du dépôt : main.js, renderer/ et node_modules/. Variable d'environnement, sinon celui de la compilation.
 fn root() -> PathBuf {
@@ -48,35 +49,54 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("app", move |context, request, responder| {
             assets::serve(context.app_handle(), context.webview_label(), &files, request, responder)
         })
-        .invoke_handler(tauri::generate_handler![host::host_connect, host::host_send, host::local_send])
+        .invoke_handler(tauri::generate_handler![host::host_connect, host::host_send, host::local_send, window::window_control])
         .setup(move |app| {
             let host = host::Host::start(app.handle().clone(), &root, remote.clone()).unwrap_or_else(|error| fail(&error));
             app.manage(host);
-            let url = tauri::Url::parse("app://localhost/renderer/index.html")?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(url))
-                .title(&title)
-                .inner_size(1400.0, 900.0)
-                .min_inner_size(760.0, 480.0)
-                // Sans cela, Tauri intercepte le glisser-déposer des onglets et des espaces.
-                .disable_drag_drop_handler()
-                .build()?;
+            // En local, c'est main.js qui demande les fenêtres (reprise de la session précédente).
+            if remote.is_some() {
+                window::open(app.handle(), "main", &serde_json::json!({ "title": title }))?;
+            }
             Ok(())
         })
         .on_window_event(move |window, event| {
-            let WindowEvent::CloseRequested { api, .. } = event else { return };
-            if closing.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            // L'interface enregistre d'abord son état, puis Node demande l'arrêt.
-            let app = window.app_handle().clone();
-            if app.state::<host::Host>().close() {
-                api.prevent_close();
-                thread::spawn(move || {
-                    thread::sleep(Duration::from_secs(5));
-                    app.exit(0);
-                });
+            let app = window.app_handle();
+            let host = app.state::<host::Host>();
+            match event {
+                // main.js décide : une fenêtre secondaire demande d'abord que faire de ses espaces.
+                WindowEvent::CloseRequested { api, .. } if host.remote.is_none() => {
+                    api.prevent_close();
+                    host.send(serde_json::json!({ "type": "close", "window": host::id(window.label()) }).to_string());
+                }
+                // Workspace distant : l'interface enregistre d'abord son état, puis le serveur est quitté.
+                WindowEvent::CloseRequested { api, .. } => {
+                    if !closing.swap(true, Ordering::SeqCst) && host.close() {
+                        api.prevent_close();
+                        let app = app.clone();
+                        thread::spawn(move || {
+                            thread::sleep(Duration::from_secs(5));
+                            app.exit(0);
+                        });
+                    }
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => window::report(app, window.label()),
+                _ => {}
             }
         })
-        .run(tauri::generate_context!())
-        .expect("démarrage de RobotConsole");
+        .build(tauri::generate_context!())
+        .expect("démarrage de RobotConsole")
+        .run(|app, event| {
+            // Dernière fenêtre fermée : Node finit d'écrire l'état puis demande l'arrêt (« Q »).
+            let RunEvent::ExitRequested { code: None, api, .. } = event else { return };
+            if app.state::<host::Host>().remote.is_none() {
+                api.prevent_exit();
+                let app = app.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(10));
+                    if app.webview_windows().is_empty() {
+                        app.exit(0);
+                    }
+                });
+            }
+        });
 }

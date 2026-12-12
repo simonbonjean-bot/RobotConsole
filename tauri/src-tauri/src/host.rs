@@ -15,7 +15,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{ipc::Channel, AppHandle, Manager, State};
+use tauri::{ipc::Channel, AppHandle, Manager, State, WebviewWindow};
 
 pub const PLATFORM: &str = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
 
@@ -23,6 +23,15 @@ pub const PLATFORM: &str = if cfg!(windows) { "win32" } else if cfg!(target_os =
 struct Page {
     channel: Option<Channel<String>>,
     backlog: Vec<String>,
+}
+
+/// Étiquette de la fenêtre désignée par main.js ; vide : la fenêtre unique d'un workspace distant.
+pub fn label(id: &str) -> String {
+    if id.is_empty() { "main".into() } else { format!("w{id}") }
+}
+
+pub fn id(label: &str) -> &str {
+    label.strip_prefix('w').unwrap_or_default()
 }
 
 /// Un processus qui parle le protocole ligne par ligne.
@@ -88,7 +97,7 @@ fn node(root: &Path, script: &str) -> Command {
 pub struct Host {
     input: Mutex<Sender<String>>,
     voice: Option<Sender<String>>,
-    page: Mutex<Page>,
+    pages: Mutex<HashMap<String, Page>>,
     sync: Mutex<HashMap<String, Sender<String>>>,
     pub remote: Option<Remote>,
     platform: Mutex<String>,
@@ -123,7 +132,7 @@ impl Host {
         Ok(Host {
             input: Mutex::new(input),
             voice,
-            page: Mutex::default(),
+            pages: Mutex::default(),
             sync: Mutex::default(),
             remote,
             platform: Mutex::new(platform),
@@ -141,8 +150,9 @@ impl Host {
         self.platform.lock().unwrap().clone()
     }
 
-    fn to_page(&self, message: String) {
-        let mut page = self.page.lock().unwrap();
+    fn to_page(&self, id: &str, message: String) {
+        let mut pages = self.pages.lock().unwrap();
+        let page = pages.entry(label(id)).or_default();
         match &page.channel {
             Some(channel) => {
                 let _ = channel.send(message);
@@ -151,21 +161,38 @@ impl Host {
         }
     }
 
-    /// Prévient la page que la fenêtre se ferme ; faux s'il n'y a personne pour enregistrer l'état.
+    /// La fenêtre est détruite : ses messages en attente n'iront nulle part.
+    pub fn forget(&self, label: &str) {
+        self.pages.lock().unwrap().remove(label);
+    }
+
+    /// En local, main.js doit savoir de quelle fenêtre vient la ligne ; le serveur n'en a qu'une par connexion.
+    fn frame(&self, label: &str, line: String) -> String {
+        if self.remote.is_some() { line } else { format!("{}\t{line}", id(label)) }
+    }
+
+    pub fn send_from(&self, label: &str, line: String) {
+        self.send(self.frame(label, line));
+    }
+
+    /// Workspace distant : prévient la page que la fenêtre se ferme ; faux s'il n'y a personne pour enregistrer l'état.
     pub fn close(&self) -> bool {
         self.closing.store(true, Ordering::SeqCst);
         if !self.connected.load(Ordering::SeqCst) {
             return false;
         }
-        let page = self.page.lock().unwrap();
-        page.channel.as_ref().is_some_and(|channel| channel.send(r#"{"type":"closing"}"#.into()).is_ok())
+        let pages = self.pages.lock().unwrap();
+        let channel = pages.get("main").and_then(|page| page.channel.as_ref());
+        channel.is_some_and(|channel| channel.send(r#"{"type":"closing"}"#.into()).is_ok())
     }
 
     /// Transmet un appel synchrone ; la réponse arrive sur le canal renvoyé.
-    pub fn request(&self, id: String, line: String) -> Receiver<String> {
+    pub fn request(&self, label: &str, request: String, line: String) -> Receiver<String> {
         let (sender, receiver) = mpsc::channel();
-        self.sync.lock().unwrap().insert(id, sender);
-        self.send(line);
+        // Chaque page numérote ses appels de son côté : en local, la fenêtre les distingue.
+        let key = if self.remote.is_some() { request } else { format!("{}:{request}", id(label)) };
+        self.sync.lock().unwrap().insert(key, sender);
+        self.send_from(label, line);
         receiver
     }
 
@@ -198,7 +225,7 @@ fn reconnect(app: &AppHandle) {
     let Some(remote) = host.remote.as_ref() else { return };
     host.connected.store(false, Ordering::SeqCst);
     host.sync.lock().unwrap().clear();
-    host.to_page(r#"{"type":"disconnected"}"#.into());
+    host.to_page("", r#"{"type":"disconnected"}"#.into());
     let mut delay = 2;
     loop {
         thread::sleep(Duration::from_secs(delay));
@@ -207,11 +234,7 @@ fn reconnect(app: &AppHandle) {
         }
         match remote.connect() {
             Ok((link, platform)) => {
-                {
-                    let mut page = host.page.lock().unwrap();
-                    page.channel = None;
-                    page.backlog.clear();
-                }
+                host.forget("main");
                 *host.input.lock().unwrap() = link.input.clone();
                 *host.platform.lock().unwrap() = platform;
                 host.connected.store(true, Ordering::SeqCst);
@@ -233,7 +256,7 @@ fn receive(app: &AppHandle, line: &str) {
     let (Some(kind), Some(id), Some(body)) = (parts.next(), parts.next(), parts.next()) else { return };
     let host = app.state::<Host>();
     match kind {
-        "M" => host.to_page(body.to_string()),
+        "M" => host.to_page(id, body.to_string()),
         "S" => {
             if let Some(sender) = host.sync.lock().unwrap().remove(id) {
                 let _ = sender.send(body.to_string());
@@ -260,8 +283,9 @@ fn receive(app: &AppHandle, line: &str) {
 }
 
 #[tauri::command]
-pub fn host_connect(channel: Channel<String>, host: State<'_, Host>) {
-    let mut page = host.page.lock().unwrap();
+pub fn host_connect(window: WebviewWindow, channel: Channel<String>, host: State<'_, Host>) {
+    let mut pages = host.pages.lock().unwrap();
+    let page = pages.entry(window.label().to_string()).or_default();
     for message in page.backlog.drain(..) {
         let _ = channel.send(message);
     }
@@ -269,8 +293,8 @@ pub fn host_connect(channel: Channel<String>, host: State<'_, Host>) {
 }
 
 #[tauri::command]
-pub fn host_send(line: String, host: State<'_, Host>) {
-    host.send(line);
+pub fn host_send(window: WebviewWindow, line: String, host: State<'_, Host>) {
+    host.send_from(window.label(), line);
 }
 
 #[tauri::command]

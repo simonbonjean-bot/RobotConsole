@@ -56,13 +56,18 @@ fn load(root: &Path, path: &str, platform: &str, remote: bool) -> Option<(&'stat
             let script = read("tauri/web/bridge.js")?.replace("__PLATFORM__", platform);
             Some((SCRIPT, format!("{flags}{script}").into_bytes()))
         }
+        "__bridge/titlebar.js" => Some((SCRIPT, read("tauri/web/titlebar.js")?.into_bytes())),
         // preload.js est enveloppé pour que ses constantes ne deviennent pas globales.
         "preload.js" => Some((SCRIPT, format!("window.__preload((require, process) => {{\n{}\n}});\n", read("preload.js")?).into_bytes())),
         "renderer/index.html" => {
-            let bridge = "<script src=\"/__bridge/codec.js\"></script>\n<script src=\"/__bridge/bridge.js\"></script>\n<script src=\"/preload.js\"></script>\n<script";
+            let mut bridge = "<script src=\"/__bridge/codec.js\"></script>\n<script src=\"/__bridge/bridge.js\"></script>\n<script src=\"/preload.js\"></script>\n".to_string();
+            if cfg!(windows) {
+                bridge.push_str("<script src=\"/__bridge/titlebar.js\"></script>\n");
+            }
+            bridge.push_str("<script");
             let text = read(path)?
                 .replace("default-src 'self';", "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost;")
-                .replacen("<script", bridge, 1);
+                .replacen("<script", &bridge, 1);
             Some(("text/html; charset=utf-8", text.into_bytes()))
         }
         _ => {
@@ -74,14 +79,14 @@ fn load(root: &Path, path: &str, platform: &str, remote: bool) -> Option<(&'stat
 
 pub fn serve(app: &AppHandle, webview: &str, root: &Path, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
     // Seule l'interface a accès à ces fichiers et aux appels synchrones.
-    if webview != "main" {
+    if webview != "main" && !webview.starts_with('w') {
         return responder.respond(reply(StatusCode::FORBIDDEN, "text/plain", Vec::new()));
     }
     let path = percent_encoding::percent_decode_str(request.uri().path().trim_start_matches('/')).decode_utf8_lossy().into_owned();
     if path == "__sync" && request.method() == Method::POST {
         let id = request.uri().query().and_then(|q| q.strip_prefix("id=")).unwrap_or_default().to_string();
         let line = String::from_utf8_lossy(request.body()).into_owned();
-        let receiver = app.state::<Host>().request(id, line);
+        let receiver = app.state::<Host>().request(webview, id, line);
         thread::spawn(move || match Host::wait(receiver) {
             Some(value) => responder.respond(reply(StatusCode::OK, "application/json", value.into_bytes())),
             None => responder.respond(reply(StatusCode::GATEWAY_TIMEOUT, "text/plain", Vec::new())),

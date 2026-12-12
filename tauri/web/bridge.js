@@ -4,11 +4,12 @@
   const listeners = new Map(), pending = new Map();
   let next = 0;
 
-  // Pas encore portées : les fenêtres multiples. On bloque côté page, pour que l'interface
-  // ne retire pas un espace qui n'arriverait nulle part.
-  const UNSUPPORTED = new Set(['win:new', 'win:detachSpace', 'win:dropSpace', 'win:sendSpaces', 'ws:open', 'ws:navigate']);
+  // Workspace distant et page du serveur : une seule fenêtre. On bloque côté page, pour que
+  // l'interface ne retire pas un espace qui n'arriverait nulle part.
+  const UNSUPPORTED = new Set(window.ROBOTCONSOLE_REMOTE || window.__transport
+    ? ['win:new', 'win:detachSpace', 'win:dropSpace', 'win:sendSpaces', 'ws:open', 'ws:navigate'] : []);
   const refuse = () => {
-    const message = 'Pas encore disponible dans la version Tauri (fenêtres multiples et changement de workspace).';
+    const message = 'Pas encore disponible avec un workspace distant (fenêtres multiples et changement de workspace).';
     window.UI?.toast(message, { kind: 'error' });
     return new Error(message);
   };
