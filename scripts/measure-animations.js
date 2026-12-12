@@ -55,15 +55,11 @@ PtyClient.prototype.attach = async () => ({ found: true, data: '', cols: 80, row
 require(path.join(root, 'main', 'subscriptions')).Subscriptions.prototype.read = async () => [];
 require(path.join(root, 'main.js'));
 
-// Variantes CSS injectées dans la page, sans modifier l'application.
-const VARIANTS = {
-  actuel: '',
-  cadenceReduite: '.robot, .robot * { animation-timing-function: steps(3, end) !important; }',
-  sansAnimationRobots: '.robot, .robot * { animation: none !important; }',
-  sansAucuneAnimation: '*, *::before, *::after { animation: none !important; transition: none !important; }',
-};
-// repos : aucune sortie. sortie : un indicateur de CLI qui se réécrit dix fois par seconde.
-const LOADS = ['repos', 'sortie'];
+// avant : tous les robots animés en permanence (la classe awake sur body lève le repos).
+// apres : comportement de l'application. coupees : réglage « animations des robots » désactivé.
+const VARIANTS = { avant: 'awake', apres: null, coupees: 'no-robot-anim' };
+// Nombre de terminaux qui réécrivent un indicateur de CLI dix fois par seconde.
+const LOADS = { repos: 0, unRobotActif: 1, tousActifs: SPACES };
 
 async function cpu() {
   const read = () => new Map(app.getAppMetrics().map((m) => [m.pid, { type: m.type, seconds: m.cpu.cumulativeCPUUsage }]));
@@ -105,21 +101,22 @@ app.whenReady().then(async () => {
       // Ordre alterné pour limiter le biais d'échauffement.
       const names = Object.keys(VARIANTS);
       if (round % 2) names.reverse();
-      for (const load of LOADS) {
+      for (const [load, busy] of Object.entries(LOADS)) {
         for (const name of names) {
-          const key = await win.webContents.insertCSS(VARIANTS[name] || 'html {}');
+          const toggle = (on) => VARIANTS[name] && js(`document.body.classList.toggle('${VARIANTS[name]}', ${on}); void 0;`);
+          await toggle(true);
           await js('CAI.spaces.forEach((s) => s.clearSpeech?.()); void 0;');
           let tick = 0;
-          const timer = load === 'sortie' && setInterval(() => {
-            for (const id of ids) { ptyClient.onData(id, `\r${'|/-\\'[tick % 4]} travail en cours ${tick}`); ptyClient.onFlush?.(id); }
+          const timer = busy && setInterval(() => {
+            for (const id of ids.slice(0, busy)) { ptyClient.onData(id, `\r${'|/-\\'[tick % 4]} travail en cours ${tick}`); ptyClient.onFlush?.(id); }
             tick++;
           }, 100);
           try {
-            await delay(2000);
+            await delay(4000); // laisse les robots précédents retourner au repos
             const animations = await js("document.getAnimations().filter((a) => a.playState === 'running').length");
             (results[`${load} / ${name}`] ||= []).push({ ...(await cpu()), animations });
           } finally { clearInterval(timer); }
-          await win.webContents.removeInsertedCSS(key);
+          await toggle(false);
         }
       }
       console.log(`Série ${round + 1}/${ROUNDS} terminée`);

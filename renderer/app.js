@@ -360,6 +360,12 @@
       space.crewFace.classList.remove('busy');
       space.crewMini?.classList.remove('busy');
     }, 380);
+    // Reste animé quelques secondes, pour ne pas saccader entre deux sorties rapprochées.
+    for (const el of [space.robotEl, space.crewRobot]) el?.classList.add('awake');
+    clearTimeout(space.restTimer);
+    space.restTimer = setTimeout(() => {
+      for (const el of [space.robotEl, space.crewRobot]) el?.classList.remove('awake');
+    }, 3000);
     wsWalk();
     trackActivity(space);
   }

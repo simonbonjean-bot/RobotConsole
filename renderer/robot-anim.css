@@ -173,3 +173,15 @@
 @keyframes ra-tool-shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-7deg) translateX(-.6px); } 75% { transform: rotate(7deg) translateX(.6px); } }
 @keyframes ra-tool-pulse { 0%, 100% { transform: scale(1); filter: brightness(1); } 50% { transform: scale(1.13); filter: brightness(1.25) drop-shadow(0 0 2px rgba(255, 255, 255, .6)); } }
 @keyframes ra-tool-swing { from { transform: rotate(-10deg); } to { transform: rotate(10deg); } }
+
+/* ---- Au repos, les robots ne bougent pas ----
+   Des dizaines d'animations SVG en boucle occupaient plus de deux cœurs sans aucune activité
+   (mesure : node scripts/measure-animations.js). Un robot s'anime seulement quand il se passe
+   quelque chose, au survol, ou dans les fenêtres d'aperçu et de démarrage. */
+:where(.robot, .robot *):not(:where(
+  .awake, .awake *, .talking, .talking *, .testing, .testing *, .speaking *, .listening *, .thinking *,
+  .robot:hover, .robot:hover *, .ws-badge:hover *, .ws-badge.walking *,
+  .overlay *, .robot-picker *, .tool-anim-demo *, .dock-preview *,
+  #boot *, .sp-hero-bot, .sp-hero-bot *, .sp-loading-bot, .sp-loading-bot *
+)) { animation: none !important; }
+.crew-item.asleep .crew-bot::before { animation: none; }
