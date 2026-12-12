@@ -23,6 +23,7 @@ const Relay = require('./main/relay');
 const { Speech } = require('./main/speech');
 const { SpeechVoice } = require('./main/speech-voice');
 const { Stt } = require('./main/stt');
+const { registerStt, STT_MODELS, STT_LANGS } = require('./main/voice-ipc');
 const RobotSkill = require('./scripts/install-robot-skill');
 const { RobotActions } = require('./main/robot-actions');
 const { PromptStore } = require('./main/prompt-store');
@@ -32,6 +33,8 @@ const Shortcuts = require('./shared/shortcuts');
 const { createFileSearch } = require('./main/file-search');
 
 const APP_NAME = 'RobotConsole';
+// Démon sur un serveur (server/daemon.js) : pas d'écran, et personne devant la machine.
+const SERVER = !!process.env.ROBOTCONSOLE_SERVER;
 const APP_ID = 'RobotConsole.App';
 const ICON_ICO = path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
@@ -239,7 +242,7 @@ function createWindow({ ws = null, winId = 'main', bounds, maximized, initialSta
       return;
     }
     // La dernière fenêtre fermée (ou la fermeture de l'app) reste dans la liste à rouvrir
-    if (!quitting && windows.size > 1) { entry.omitFromSession = true; rememberWindows(); }
+    if (!quitting && (windows.size > 1 || SERVER)) { entry.omitFromSession = true; rememberWindows(); }
     else rememberWindows();
   });
   win.on('closed', () => { windows.delete(wcId); unsubscribeAll(wcId); fileSearch.disposeSender(wcId); remote.dropWindow(wcId); speech.dropWindow(wcId); speechVoice.recheck(); });
@@ -257,20 +260,7 @@ let speechSeq = 0;
 const speechPending = new Map();
 const speechVoice = new SpeechVoice();
 const stt = new Stt({ userData });
-const STT_MODELS = ['tiny', 'base', 'small'];
-const STT_LANGS = ['auto', 'fr', 'en', 'es', 'de', 'it', 'pt', 'nl'];
-ipcMain.handle('stt:transcribe', (e, audio, options = {}) => {
-  const model = STT_MODELS.includes(options.model) ? options.model : 'base';
-  const language = STT_LANGS.includes(options.language) ? options.language : 'fr';
-  return stt.transcribe(audio, { model, language }, (loaded, total) => { if (!e.sender.isDestroyed()) e.sender.send('stt:progress', loaded, total); });
-});
-ipcMain.handle('stt:stream-supports', (_e, language) => Stt.streamSupports(language));
-ipcMain.handle('stt:stream-open', (e, language) => stt.streamOpen(STT_LANGS.includes(language) ? language : 'fr',
-  (text) => { if (!e.sender.isDestroyed()) e.sender.send('stt:partial', text); },
-  (loaded, total) => { if (!e.sender.isDestroyed()) e.sender.send('stt:progress', loaded, total); }));
-ipcMain.on('stt:stream-chunk', (_e, sid, audio) => stt.streamChunk(sid, audio));
-ipcMain.handle('stt:stream-close', (_e, sid) => stt.streamClose(sid));
-ipcMain.handle('stt:preload', (e, model) => stt.preload(STT_MODELS.includes(model) ? model : 'base', (loaded, total) => { if (!e.sender.isDestroyed()) e.sender.send('stt:progress', loaded, total); }));
+registerStt(ipcMain, stt);
 const robotActions = new RobotActions({ ptyHost, deliver: (target, action) => robotRequest(target, 'robot:action', action) });
 function robotRequest(target, channel, ...args) {
   return new Promise((resolve, reject) => {
@@ -411,7 +401,7 @@ const remoteWorkspaces = {
     const mine = liveWindows().filter((w) => w.ws && sameWs(w.ws, root));
     if (!mine.length) throw new Error('Ce workspace n\'est pas ouvert');
     // Fermer la dernière fenêtre quitterait l'application… et couperait le relais
-    if (!liveWindows().some((w) => !mine.includes(w)) && !(splash && !splash.isDestroyed())) throw new Error('C\'est le dernier workspace ouvert : ouvrez-en un autre avant de le fermer');
+    if (!SERVER && !liveWindows().some((w) => !mine.includes(w)) && !(splash && !splash.isDestroyed())) throw new Error('C\'est le dernier workspace ouvert : ouvrez-en un autre avant de le fermer');
     const gone = (w) => new Promise((resolve) => { if (w.win.isDestroyed()) return resolve(); w.win.once('closed', resolve); });
     const within = (p, ms) => Promise.race([p, new Promise((resolve) => setTimeout(resolve, ms))]);
     // Fenêtres secondaires : leurs espaces repartent dans la fenêtre principale (sans question sur le PC)
@@ -429,7 +419,7 @@ const remoteWorkspaces = {
 };
 let voiceCfg = { model: 'base', language: 'fr', sayEnter: true };
 ipcMain.on('stt:config', (_e, c) => { if (c && typeof c === 'object') voiceCfg = { model: STT_MODELS.includes(c.model) ? c.model : 'base', language: STT_LANGS.includes(c.language) ? c.language : 'fr', sayEnter: c.sayEnter !== false }; stt.warm(voiceCfg.language); });
-const remote = new Remote({ transcribe: (audio, o, progress) => stt.transcribe(audio, o, progress), voiceConfig: () => voiceCfg, ptyHost, getWc: (id) => windows.get(id)?.win.webContents || null, getSpeechHistory: (rid, options) => speech.historyPage(rid, options), sleep: sleepComputer, workspaces: remoteWorkspaces, startCast: (...a) => require('./main/browser-cast').startCast(...a) });
+const remote = new Remote({ transcribe: (audio, o, progress) => stt.transcribe(audio, o, progress), voiceConfig: () => voiceCfg, ptyHost, getWc: (id) => windows.get(id)?.win.webContents || null, getSpeechHistory: (rid, options) => speech.historyPage(rid, options), sleep: SERVER ? undefined : sleepComputer, workspaces: remoteWorkspaces, startCast: (...a) => require('./main/browser-cast').startCast(...a) });
 function remoteSettings() {
   const s = readJson(dataFile('settings.json'), {}) || {};
   const r = { enabled: false, port: 7777, token: '', ...(s.remote || {}) };
@@ -456,7 +446,7 @@ const relay = new Relay({
   dataDir: app.getPath('userData'), remote, files: Remote.file, deviceName: os.hostname(),
   onChange: () => notifyRemote(),
   // Nouveau téléphone : approbation sur le PC, avec le code affiché des deux côtés
-  approve: async ({ name, code, changed }) => {
+  approve: SERVER ? require('./server/approvals').request : async ({ name, code, changed }) => {
     const win = BrowserWindow.getFocusedWindow() || [...windows.values()][0]?.win;
     if (win?.isMinimized()) win.restore();
     win?.show(); win?.focus();
@@ -858,10 +848,10 @@ app.on('second-instance', () => {
 
 // ---------- Écran de démarrage : workspaces connus, nouveau workspace, infos ----------
 let splash = null;
-const savedSession = () => readJson(windowsFile(), []).filter((w) => !w.ws || exists(w.ws));
+const savedSession = () => readJson(windowsFile(), []).filter((w) => (w.ws ? exists(w.ws) : !SERVER));
 function restoreSession() {
   const saved = savedSession();
-  if (!saved.length) return createWindow({ ws: null });
+  if (!saved.length) return SERVER ? null : createWindow({ ws: null });
   return saved.map((w) => createWindow(w))[0];
 }
 function wsInfo(root) {
@@ -961,4 +951,4 @@ app.on('will-quit', (event) => {
   stateStore.flush().then(() => { stateQuitReady = true; app.quit(); });
 });
 app.on('activate', () => { if (!windows.size && !splash) createSplash(); });
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => { if (!SERVER && process.platform !== 'darwin') app.quit(); });

@@ -5,7 +5,7 @@ const { fork } = require('node:child_process');
 const os = require('node:os');
 const path = require('node:path');
 
-module.exports = function createElectron({ root, post, native, exit }) {
+module.exports = function createElectron({ root, post, native, exit, multiWindow = false, onWindowOpen = () => {}, onWindowClose = () => {} }) {
   const windows = [];
   let ids = 0;
 
@@ -53,11 +53,11 @@ module.exports = function createElectron({ root, post, native, exit }) {
   class BrowserWindow extends EventEmitter {
     constructor() {
       super();
-      if (windows.length) throw new Error('Les fenêtres multiples ne sont pas encore prises en charge par la version Tauri.');
+      if (windows.length && !multiWindow) throw new Error('Les fenêtres multiples ne sont pas encore prises en charge par la version Tauri.');
       const window = this;
       this.webContents = Object.assign(new EventEmitter(), {
         id: ++ids, session,
-        send: (channel, ...args) => { if (!window.isDestroyed()) post({ type: 'event', channel, args }); },
+        send: (channel, ...args) => { if (!window.isDestroyed()) post(window.webContents.id, { type: 'event', channel, args }); },
         isDestroyed: () => window.isDestroyed(),
         focus() {}, toggleDevTools() {}, replaceMisspelling() {}, setWindowOpenHandler() {},
       });
@@ -66,12 +66,25 @@ module.exports = function createElectron({ root, post, native, exit }) {
     static getAllWindows() { return [...windows]; }
     static getFocusedWindow() { return windows[0] || null; }
     static fromWebContents(contents) { return windows.find((window) => window.webContents === contents) || null; }
-    loadFile() { setImmediate(() => this.emit('ready-to-show')); } // Rust charge déjà l'interface
+    // Version Tauri : Rust charge déjà l'interface. Serveur : le démon ouvre la page de cette fenêtre.
+    loadFile() { setImmediate(() => { onWindowOpen(this); this.emit('ready-to-show'); }); }
     show() { native('winShow').catch(() => {}); }
     focus() { native('winShow').catch(() => {}); }
     restore() { native('winShow').catch(() => {}); }
     maximize() { native('winMaximize').catch(() => {}); }
-    close() { native('winClose').catch(() => {}); }
+    close() {
+      if (!multiWindow) return native('winClose').catch(() => {});
+      if (this.destroyed) return;
+      let prevented = false;
+      this.emit('close', { preventDefault() { prevented = true; } });
+      if (prevented) return;
+      this.destroyed = true;
+      windows.splice(windows.indexOf(this), 1);
+      onWindowClose(this);
+      this.webContents.emit('destroyed');
+      this.emit('closed');
+      if (!windows.length) app.emit('window-all-closed');
+    }
     isDestroyed() { return !!this.destroyed; }
     isVisible() { return true; }
     isMinimized() { return false; }

@@ -18,12 +18,29 @@ pub fn request(app: AppHandle, body: String) {
     // Un fil par demande : un dialogue ouvert ne doit pas retenir les messages des terminaux.
     thread::spawn(move || {
         let Ok(request) = serde_json::from_str::<Request>(&body) else { return };
-        let reply = match run(&app, &request.op, &request.args) {
+        let reply = match run_for(&app, &request.op, &request.args) {
             Ok(value) => json!({ "type": "native", "id": request.id, "ok": true, "value": value }),
             Err(error) => json!({ "type": "native", "id": request.id, "ok": false, "error": error }),
         };
         app.state::<Host>().send(reply.to_string());
     });
+}
+
+/// Un serveur distant n'agit sur ce PC que pour les dialogues, le presse-papiers et les liens web :
+/// jamais sur ses fichiers.
+fn run_for(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
+    if let Some(remote) = &app.state::<Host>().remote {
+        match op {
+            "messageBox" | "clipboardRead" | "clipboardWrite" => {}
+            "openExternal" => {
+                if let Some(port) = crate::remote::callback_port(text(args, "url")) {
+                    remote.tunnel(port)?;
+                }
+            }
+            _ => return Err(format!("fonction refusée à un serveur distant : {op}")),
+        }
+    }
+    run(app, op, args)
 }
 
 fn text<'a>(args: &'a Value, key: &str) -> &'a str {

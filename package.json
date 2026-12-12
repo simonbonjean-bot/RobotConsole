@@ -9,7 +9,8 @@
     "robot-rename-tab": "bin/robot-rename-tab.js",
     "robot-service-logs": "bin/robot-service-logs.js",
     "robot-task-layout": "bin/robot-task-layout.js",
-    "robot-say": "bin/robot-say.js"
+    "robot-say": "bin/robot-say.js",
+    "robotconsole-server": "server/cli.js"
   },
   "scripts": {
     "start": "electron .",

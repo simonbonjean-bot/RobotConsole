@@ -1,6 +1,5 @@
 // Fournit à preload.js (inchangé) les objets « contextBridge » et « ipcRenderer » d'Electron, au-dessus de Tauri.
 (() => {
-  const { invoke, Channel } = window.__TAURI__.core;
   const { encode, decode } = window.__codec;
   const listeners = new Map(), pending = new Map();
   let next = 0;
@@ -14,11 +13,61 @@
     return new Error(message);
   };
 
-  const post = (message) => invoke('host_send', { line: encode(message) });
+  // Tauri par défaut ; la page servie par le démon serveur fournit son propre transport (WebSocket).
+  const transport = window.__transport || (() => {
+    const { invoke, Channel } = window.__TAURI__.core;
+    return {
+      connect(onLine) {
+        const channel = new Channel();
+        channel.onmessage = onLine;
+        return invoke('host_connect', { channel });
+      },
+      send: (line, local) => invoke(local ? 'local_send' : 'host_send', { line }),
+      syncUrl: (id) => `/__sync?id=${id}`,
+    };
+  })();
+  // Workspace distant : le micro et la voix sont traités sur le PC (tauri/host/voice.js).
+  const LOCAL = /^(stt:|speech:voices?$)/;
+  const post = (message) => transport.send(encode(message), !!window.ROBOTCONSOLE_REMOTE && LOCAL.test(message.channel || ''));
+
+  // Le sélecteur de fichiers du PC ne voit pas le serveur : saisie d'un chemin, avec suggestions.
+  async function pick({ title, defaultPath, directory }) {
+    const separator = '__PLATFORM__' === 'win32' ? '\\' : '/';
+    const start = defaultPath ? defaultPath.replace(/[\\/]?$/, separator) : separator;
+    const answer = window.UI.prompt(title || 'Chemin sur le serveur', start, { ok: 'Choisir' });
+    const input = [...document.querySelectorAll('.dlg-overlay input')].pop();
+    const list = document.createElement('datalist');
+    list.id = 'rc-remote-paths';
+    input.after(list);
+    input.setAttribute('list', list.id);
+    let shown;
+    const suggest = async () => {
+      const folder = input.value.slice(0, Math.max(input.value.lastIndexOf('/'), input.value.lastIndexOf('\\')) + 1);
+      if (!folder || folder === shown) return;
+      shown = folder;
+      const entries = await window.api.listDir(folder).catch(() => []);
+      list.replaceChildren(...entries.filter((entry) => entry.isDir || !directory).slice(0, 200).map((entry) => new Option('', entry.path)));
+    };
+    input.addEventListener('input', suggest);
+    suggest();
+    const value = (await answer)?.trim();
+    if (!value) return '';
+    if (await window.api.exists(value)) return value.length > 3 ? value.replace(/[\\/]$/, '') : value;
+    window.UI.toast(`Introuvable sur le serveur : ${value}`, { kind: 'error' });
+    return '';
+  }
+
+  // Connexion au serveur perdue : la coquille se reconnecte puis recharge la page.
+  const showDisconnected = () => {
+    const banner = document.createElement('div');
+    banner.textContent = 'Connexion au serveur perdue. Reconnexion…';
+    banner.setAttribute('role', 'alert');
+    banner.style.cssText = 'position:fixed;inset:0;z-index:100000;display:grid;place-items:center;background:rgba(14,17,23,.82);color:#c9d1d9;font:600 16px system-ui';
+    document.body.appendChild(banner);
+  };
   const emit = (channel, args) => { for (const listener of [...(listeners.get(channel) || [])]) listener({}, ...args); };
 
-  const output = new Channel();
-  output.onmessage = (line) => {
+  const receive = (line) => {
     const message = decode(line);
     if (message.type === 'event') emit(message.channel, message.args);
     else if (message.type === 'reply') {
@@ -27,12 +76,21 @@
       pending.delete(message.id);
       if (message.ok) call.resolve(message.value);
       else call.reject(new Error(`Error invoking remote method '${call.channel}': ${message.error}`));
+    } else if (message.type === 'pick') {
+      pick(message.args).then(
+        (value) => post({ type: 'native', id: message.id, ok: true, value }),
+        (error) => post({ type: 'native', id: message.id, ok: false, error: String(error.message || error) }),
+      );
+    } else if (message.type === 'disconnected') {
+      for (const call of pending.values()) call.reject(new Error('Connexion au serveur perdue'));
+      pending.clear();
+      showDisconnected();
     } else if (message.type === 'closing') {
       // La fenêtre va se fermer : les sauvegardes finales de l'interface écoutent « beforeunload ».
       try { window.dispatchEvent(new Event('beforeunload')); } finally { post({ type: 'quit' }); }
     }
   };
-  invoke('host_connect', { channel: output }).then(() => post({ type: 'connected' }));
+  transport.connect(receive).then(() => post({ type: 'connected' }));
 
   const ipcRenderer = {
     send(channel, ...args) {
@@ -49,7 +107,7 @@
     },
     // Tauri n'a pas d'appel synchrone : une requête XMLHttpRequest synchrone en tient lieu.
     sendSync(channel, ...args) {
-      const id = ++next, url = `/__sync?id=${id}`, body = encode({ type: 'sync', id, channel, args });
+      const id = ++next, url = transport.syncUrl(id), body = encode({ type: 'sync', id, channel, args });
       const request = new XMLHttpRequest();
       try {
         request.open('POST', url, false);

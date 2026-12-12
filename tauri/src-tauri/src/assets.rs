@@ -12,7 +12,6 @@ use tauri::{
 };
 
 const FOLDERS: [&str; 4] = ["renderer", "shared", "node_modules", "build"];
-const PLATFORM: &str = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 
 fn reply(status: StatusCode, mime: &str, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
@@ -47,11 +46,16 @@ fn locate(root: &Path, requested: &str) -> Option<PathBuf> {
     FOLDERS.iter().any(|folder| root.join(folder).canonicalize().is_ok_and(|f| file.starts_with(f))).then_some(file)
 }
 
-fn load(root: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
+fn load(root: &Path, path: &str, platform: &str, remote: bool) -> Option<(&'static str, Vec<u8>)> {
     let read = |file: &str| std::fs::read_to_string(root.join(file)).ok();
     match path {
         "__bridge/codec.js" => Some((SCRIPT, read("tauri/web/codec.js")?.into_bytes())),
-        "__bridge/bridge.js" => Some((SCRIPT, read("tauri/web/bridge.js")?.replace("__PLATFORM__", PLATFORM).into_bytes())),
+        "__bridge/bridge.js" => {
+            // Sur un serveur, les robots restent ouverts au téléphone tant qu'on ne les ferme pas.
+            let flags = if remote { "window.ROBOTCONSOLE_REMOTE = true;\nwindow.ROBOTCONSOLE_DEFAULT_REMOTE = 'control';\n" } else { "" };
+            let script = read("tauri/web/bridge.js")?.replace("__PLATFORM__", platform);
+            Some((SCRIPT, format!("{flags}{script}").into_bytes()))
+        }
         // preload.js est enveloppé pour que ses constantes ne deviennent pas globales.
         "preload.js" => Some((SCRIPT, format!("window.__preload((require, process) => {{\n{}\n}});\n", read("preload.js")?).into_bytes())),
         "renderer/index.html" => {
@@ -85,7 +89,9 @@ pub fn serve(app: &AppHandle, webview: &str, root: &Path, request: Request<Vec<u
         return;
     }
     let root = root.to_path_buf();
-    thread::spawn(move || match load(&root, &path) {
+    let host = app.state::<Host>();
+    let (platform, remote) = (host.platform(), host.remote.is_some());
+    thread::spawn(move || match load(&root, &path, &platform, remote) {
         Some((mime, body)) => responder.respond(reply(StatusCode::OK, mime, body)),
         None => responder.respond(reply(StatusCode::NOT_FOUND, "text/plain", Vec::new())),
     });
@@ -94,6 +100,7 @@ pub fn serve(app: &AppHandle, webview: &str, root: &Path, request: Request<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::PLATFORM;
 
     fn root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -108,7 +115,7 @@ mod tests {
 
     #[test]
     fn injects_the_bridge_before_the_interface() {
-        let (_, html) = load(&root(), "renderer/index.html").unwrap();
+        let (_, html) = load(&root(), "renderer/index.html", PLATFORM, false).unwrap();
         let html = String::from_utf8(html).unwrap();
         assert!(html.find("/preload.js").unwrap() < html.find("../shared/platform.js").unwrap());
         assert!(html.contains("ipc.localhost"));

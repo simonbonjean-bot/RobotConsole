@@ -49,6 +49,7 @@ app.whenReady().then(async () => {
       ${extract('  const serializeTab =', '  const byId =')}
       const api = { kill: (id) => killed.push(id), detachPty: (id) => detached.push(id) };
       const tabIconHtml = () => '';
+      const shortcutTitle = () => {};
       const makeTabDraggable = () => {};
       const renderCrewTabs = () => {};
       const updateTabsOverflow = () => {};

@@ -14,3 +14,5 @@ bin/robot-service-logs.js text eol=lf
 bin/robot-task-layout text eol=lf
 bin/robot-task-layout.js text eol=lf
 bin/claude-usage.js text eol=lf
+server/cli.js text eol=lf
+server/install.sh text eol=lf

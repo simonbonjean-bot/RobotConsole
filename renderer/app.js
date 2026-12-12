@@ -64,6 +64,8 @@
       spaces: spaces.map((sp) => ({ ...serializeSpace(sp), screen: Math.max(0, screens.findIndex((sc) => sc.id === sp.screenId)) })),
     }, final);
   }
+  // Sur un serveur, les robots sont ouverts au téléphone tant qu'on ne les ferme pas.
+  const DEFAULT_REMOTE = window.ROBOTCONSOLE_DEFAULT_REMOTE || 'off';
   function serializeSpace(sp) {
     return {
       name: sp.customName ? sp.name : null,
@@ -74,7 +76,7 @@
       voice: sp.voice === true || undefined,
       mic: sp.mic === true || undefined,
       voiceName: sp.voiceName || undefined,
-      remote: sp.remote && sp.remote !== 'off' ? sp.remote : undefined,
+      remote: sp.remote !== DEFAULT_REMOTE ? sp.remote : undefined,
       rid: sp.rid,
       parked: sp.parked || undefined,
       asleep: sp.asleep || undefined,
@@ -739,7 +741,7 @@
       voice: opts.voice === true,
       mic: opts.mic === true, // micro actif : le robot porte son équipement et peut être dicté
       voiceName: typeof opts.voiceName === 'string' ? opts.voiceName : '',
-      remote: ['read', 'control'].includes(opts.remote) ? opts.remote : 'off', // accès depuis un téléphone / une tablette
+      remote: ['off', 'read', 'control'].includes(opts.remote) ? opts.remote : DEFAULT_REMOTE, // accès depuis un téléphone / une tablette
       rid: /^[a-z0-9]{6,16}$/.test(opts.rid || '') && !spaces.some((x) => x.rid === opts.rid) ? opts.rid : Math.random().toString(36).slice(2, 10), // identifiant stable (lien / QR code du robot)
       screenId: opts.screenId || activeScreenId,
     };

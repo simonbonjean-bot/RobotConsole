@@ -111,6 +111,33 @@ Choose an open robot from the workspace list, then switch between its shared tab
 
 *Captured from the real mobile interface in Chrome's smartphone emulation (390 × 844 CSS pixels), connected over authenticated local HTTP/WebSocket to disposable demo terminals. These are not photographs of a physical phone or a demonstration of an Internet relay connection. No access token or QR code is shown.*
 
+### Workspaces on a server (experimental)
+
+RobotConsole can run on a Linux server (Debian, Ubuntu) with no screen. Terminals and agents keep running when your PC is off, your phone reaches them through the relay, and the Tauri build of RobotConsole connects to them over SSH.
+
+On the server, as a normal user (not root), with Node 22+, git, Chromium or Google Chrome, and your agent CLIs installed:
+
+```sh
+git clone <this repository> ~/robotconsole && cd ~/robotconsole
+sh server/install.sh                     # systemd user service + ~/.local/bin/robotconsole-server
+robotconsole-server add ~/projects/app   # open a workspace
+robotconsole-server relay login https://relay.example.com
+robotconsole-server approve 123456       # allow the phone showing this code
+```
+
+`relay login` prints an `ssh -L` command and an address: run the first on your PC, then open the second in your browser.
+
+From your PC (SSH keys only, no password prompt; the absolute path of the workspace on the server):
+
+```sh
+cd tauri/src-tauri
+cargo run -- --remote user@server:/home/user/projects/app
+```
+
+Only one interface drives a workspace at a time: your PC while it is connected, otherwise a headless browser on the server. Both sides must run the same version of RobotConsole. On a server, robots are open to your phone (with control) until you close them in their remote access settings.
+
+Current limits: one remote workspace per application, no phone view of browser tabs, no automatic forwarding of `localhost` ports, and a server reboot ends the terminals (the layout comes back).
+
 ### Customization
 - Themes: Midnight, Dawn (light), Ocean, Forest, Neon and High contrast. Each theme also sets the terminal palette and syntax highlighting.
 - Robot workshop: look, colors, accessories, body parts (arms, locomotion, gear…) and tool icon of each robot. Each trait can be animated or not.

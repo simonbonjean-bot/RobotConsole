@@ -33,7 +33,7 @@ app.whenReady().then(async () => {
     }
     const appSource = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
     const speechCode = appSource.slice(appSource.indexOf('  function publishSpeech()'), appSource.indexOf('  function talk(space)'));
-    const titleCode = appSource.slice(appSource.indexOf('  function setTabTitle('), appSource.indexOf('  function renameTab(')) +
+    const titleCode = appSource.slice(appSource.indexOf('  function setTabTitle('), appSource.indexOf('  async function renameTab(')) +
       appSource.slice(appSource.indexOf('  function setAutoTitle('), appSource.indexOf('  function markUnread('));
     const modelsSource = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'tab-models.js'), 'utf8');
     const iconCode = modelsSource.slice(modelsSource.indexOf('  function iconHtml('), modelsSource.indexOf('  // Spécification'));
@@ -79,6 +79,7 @@ app.whenReady().then(async () => {
       spaces[0].activeTab = spaces[0].tabs[1];
       spaces[0].tabs.forEach((tab) => { tab.space = spaces[0]; tab.titleEl = tab.el; });
       const renderCrewTabs = () => { window.__crewUpdated = true; };
+      const Navigation = { refresh: () => {} };
       const save = () => { window.__savedTitles = spaces[0].tabs.map((tab) => ({ title: tab.title, customTitle: tab.customTitle })); };
       ${titleCode}
       ${speechCode}

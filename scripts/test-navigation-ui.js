@@ -107,7 +107,7 @@ app.whenReady().then(async () => {
       await tick();
       assert(events.includes('window-1'), 'Open workspace focuses its window');
       document.getElementById('nav-new-zone').click();
-      document.querySelector('.nav-zone .nav-tabs-heading .nav-action').click();
+      get('add-zone').click();
       assert(events.includes('zone-new') && events.includes('tab-new'), 'Direct creation actions work');
       assert(document.querySelectorAll('.nav-tab-card .nav-command').length === 2, 'Only tab primary actions are inline');
       for (const button of document.querySelectorAll('.nav-command')) {

@@ -24,6 +24,16 @@ cargo run
 Les données vont dans `RobotConsole-Tauri`, à côté de celles de la version Electron, qui peut rester ouverte.
 Vérification de bout en bout : `cargo build` puis `node tauri/verify.js`.
 
+## Workspace distant
+
+```sh
+cargo run -- --remote utilisateur@serveur:/chemin/absolu
+```
+
+Se connecte par `ssh` (clés uniquement) au démon installé sur le serveur (`server/install.sh`). La dictée et
+la voix restent sur ce PC (`host/voice.js`) ; le reste s'exécute sur le serveur. Vérification avec un faux
+`ssh`, sous Windows : `cargo build` puis `node server/verify-tauri.js`.
+
 ## Pas encore porté
 
 - Fenêtres multiples et changement de workspace (refusés avec un message).
