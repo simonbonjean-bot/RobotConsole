@@ -9,9 +9,10 @@
   const userLabel = (tag, cls, text) => { const el = h(tag, cls); el.textContent = text; el.setAttribute('data-no-i18n', ''); return el; };
   api.onPromptSpelling((status) => editors.forEach((editor) => editor.spelling(status)));
 
-  function open(tab) {
+  function open(tab, opts = {}) {
     const existing = editors.get(tab);
-    if (existing) { existing.focus(); return; }
+    if (existing && opts.host) existing.close(false);
+    else if (existing) { existing.focus(); if (opts.listen) existing.toggleMic(); return; }
     const initial = tab.promptDraft || { text: '', documents: [] };
     let documents = copy(initial.documents);
     let library = { history: [], favorites: [], drafts: [] };
@@ -30,7 +31,8 @@
       CAI.save();
     }
 
-    const overlay = h('div', 'overlay prompt-overlay');
+    const hosted = !!opts.host;
+    const overlay = h('div', hosted ? 'prompt-overlay prompt-hosted' : 'overlay prompt-overlay');
     const controller = new AbortController();
     const dialogOptions = { parent: overlay, signal: controller.signal };
     const id = 'prompt-' + (++nextId);
@@ -168,12 +170,174 @@
         preview.textContent = await build();
         preview.hidden = false;
       }, 'prompt-show-preview'), spelling);
-    card.append(heading, target, label('div', 'prompt-hint', 'Utilisez une invite CLI vide ; le texte est ajouté à la saisie existante.'), toolbar, spellingStatus, error, body, footer);
+    // En-tête : le robot en grand, qui écoute et répond, et le bouton micro
+    const hero = h('div', 'prompt-hero');
+    const bot = h('div', 'prompt-robot robot');
+    try { bot.innerHTML = Robot.generate(tab.space.seed, { legs: true, mic: true, traits: tab.space.traits, context: { tabKind: tab.kind } }).svg; } catch {}
+    bot.setAttribute('aria-hidden', 'true');
+    const heroText = h('div', 'prompt-hero-text');
+    const voiceStatus = h('div', 'prompt-voice-status');
+    voiceStatus.setAttribute('role', 'status');
+    voiceStatus.setAttribute('aria-live', 'polite');
+    const meter = h('div', 'prompt-meter');
+    meter.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 14; i++) meter.appendChild(h('i'));
+    // Les mots reconnus s'affichent en grand ; Retour arrière retire le dernier
+    const live = h('div', 'prompt-stage');
+    live.setAttribute('aria-hidden', 'true');
+    live.hidden = true;
+    const stageWords = h('div', 'stage-words');
+    const stageHint = label('div', 'stage-hint', '⌫ ou ← retire le dernier mot · ↓ valide la phrase · Entrée ajoute une ligne · Échap arrête');
+    live.append(stageWords, stageHint);
+    let shownWords = [];
+    const renderWords = (words) => {
+      stageWords.replaceChildren(...words.map((word, i) => {
+        const el = userLabel('span', 'stage-word' + (i === words.length - 1 ? ' current' : '') + (i >= shownWords.length ? ' pop' : ''), word);
+        return el;
+      }));
+      shownWords = words;
+      live.classList.toggle('empty', !words.length);
+    };
+    const mic = h('button', 'prompt-mic');
+    mic.type = 'button';
+    mic.innerHTML = '<span class="mic-ico" aria-hidden="true">🎙</span><span class="mic-label"></span>';
+    const micLabel = mic.querySelector('.mic-label');
+    const tools = h('div', 'prompt-voice-tools');
+    for (const [id, icon, text, action, shortcut] of [
+      ['voiceEditHome', '⏮', 'Début', 'home'], ['voiceEditUndo', '↶', 'Retour', 'undo'],
+      ['voiceEditWord', '⌫', 'Dernier mot', 'word'], ['voiceEditClear', '🗑', 'Tout effacer', 'clear'],
+    ]) {
+      const b = h('button', 'voice-tool' + (action === 'clear' ? ' danger' : ''));
+      b.type = 'button';
+      b.dataset.action = action;
+      b.innerHTML = `<span aria-hidden="true">${icon}</span><span class="voice-tool-label"></span>`;
+      b.querySelector('.voice-tool-label').textContent = I18n.t(text);
+      const binding = Shortcuts.bindings(Shortcuts.actions.find((a) => a.id === id), Settings.data.shortcuts)[0];
+      b.title = I18n.t(Shortcuts.actions.find((a) => a.id === id).label) + (binding ? ' (' + Shortcuts.format(binding, Platform.isMac) + ')' : '');
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', () => voiceEdit[action]());
+      tools.appendChild(b);
+    }
+    heroText.append(heading, target, voiceStatus, meter, tools);
+    hero.append(bot, heroText, mic);
+    const idleStatus = () => I18n.t(Settings.data.voiceMode === 'hold' ? 'Maintenez le micro et parlez-moi.' : 'Clique sur le micro et parle-moi : j’écris pour toi.');
+    voiceStatus.textContent = idleStatus();
+    micLabel.textContent = I18n.t('Parler');
+    mic.title = I18n.t('Parler au robot (Ctrl+Alt+M)');
+    // Tout ce qui suit l'en-tête (texte, documents, bibliothèque, envoi) peut être replié
+    const rest = h('div', 'prompt-rest');
+    rest.append(toolbar, spellingStatus, body, footer);
+    const fold = h('button', 'prompt-fold');
+    fold.type = 'button';
+    fold.innerHTML = '<span class="fold-chevron" aria-hidden="true">▾</span><span class="fold-label"></span><span class="fold-info"></span>';
+    const foldLabel = fold.querySelector('.fold-label');
+    const foldInfo = fold.querySelector('.fold-info');
+    const applyFold = (folded) => {
+      rest.hidden = folded;
+      fold.classList.toggle('folded', folded);
+      fold.setAttribute('aria-expanded', String(!folded));
+      foldLabel.textContent = I18n.t(folded ? 'Afficher le prompt, les documents et l’historique' : 'Replier le prompt');
+    };
+    fold.addEventListener('click', () => { const folded = !rest.hidden; Settings.set({ promptFolded: folded }); applyFold(folded); if (!folded) input.focus(); });
+    applyFold(Settings.data.promptFolded === true);
+    card.append(hero, live, error, fold, rest);
     overlay.appendChild(card);
-    tab.pane.appendChild(overlay);
+    (opts.host || tab.pane).appendChild(overlay);
+
+    // ---------- Voix ----------
+    let session = null;
+    let voiceTimer;
+    const setVoice = (mode, text) => {
+      hero.classList.toggle('listening', mode === 'listening');
+      CAI.setListening?.(tab.space, mode === 'listening');
+      hero.classList.toggle('thinking', mode === 'thinking');
+      hero.classList.toggle('heard', mode === 'heard');
+      mic.classList.toggle('on', mode === 'listening');
+      micLabel.textContent = I18n.t(mode === 'listening' ? 'Stop' : mode === 'thinking' ? '…' : 'Parler');
+      mic.setAttribute('aria-pressed', String(mode === 'listening'));
+      voiceStatus.textContent = text ?? idleStatus();
+      clearTimeout(voiceTimer);
+      if (mode === 'heard' || mode === 'idle-note') voiceTimer = setTimeout(() => { if (!session && !state.closed) setVoice('idle'); }, 4500);
+      if (mode !== 'listening') meter.style.removeProperty('--lvl');
+      if (mode === 'listening') { renderWords([]); live.hidden = false; }
+      else if (mode !== 'thinking') live.hidden = true;
+    };
+    let starting = false;
+    let insertChain = Promise.resolve();
+    async function micStart() {
+      if (session || starting || busy || state.closed) return;
+      starting = true;
+      error.textContent = '';
+      CAI.giveMic?.(tab.space);
+      const mode = Settings.data.voiceMode || 'toggle';
+      let current;
+      try {
+        current = await Voice.start({
+          owner: tab,
+          mode,
+          onLevel: (level) => meter.style.setProperty('--lvl', level.toFixed(2)),
+          onPartial: (_text, words) => renderWords(words || []),
+          onState: (kind, info) => {
+            if (kind === 'listening') setVoice('listening', I18n.t('Je t’écoute…'));
+            else if (kind === 'thinking') {
+              // Arrêt (bouton, Échap ou autre micro) : l'interface quitte l'écoute sans attendre le texte final
+              if (current && session === current) { session = null; state.session = null; }
+              if (!session) setVoice('thinking', I18n.t('Je réfléchis…'));
+            }
+            else if (kind === 'downloading') {
+              hero.classList.add('thinking');
+              voiceStatus.textContent = I18n.t('Je télécharge mes oreilles (une seule fois)… {0} %', String(info.total ? Math.round(info.loaded / info.total * 100) : 0));
+            }
+          },
+        });
+      } catch (failure) { setVoice('idle-note', failure.message); error.textContent = failure.message; return; }
+      finally { starting = false; }
+      session = current;
+      state.session = current;
+      void current.done.then((result) => {
+        if (session === current) { session = null; state.session = null; }
+        insertChain = insertChain.then(() => applySegment(current, result)).catch(() => {});
+      });
+    }
+    // Résultat d'une phrase : insertion dans le prompt (dans l'ordre), éventuellement suivie d'un envoi
+    async function applySegment(segment, result) {
+      const listening = !!session;
+      if (state.closed || !result) { if (!state.closed && !listening) setVoice('idle'); return; }
+      if (result.error) { if (!listening) setVoice('idle-note', ''); error.textContent = result.error; return; }
+      const empty = () => { if (!listening) setVoice('idle-note', I18n.t('Je n’ai rien entendu. Réessaie ?')); };
+      if (result.empty) return empty();
+      const parsed = VoiceText.parse(result.text, { allowSubmit: Settings.data.voiceSayEnter !== false });
+      if (!parsed.text) return empty();
+      const before = input.value.slice(0, input.selectionStart);
+      const lead = before && !/\s$/.test(before) ? ' ' : '';
+      try { insertText(lead + parsed.text + (segment.newline && !parsed.submit ? '\n' : '')); } catch (failure) { error.textContent = I18n.t(failure.message); return; }
+      const quote = '« ' + (parsed.text.length > 60 ? '…' + parsed.text.slice(-58) : parsed.text) + ' »';
+      if (listening) { voiceStatus.textContent = I18n.t('Je t’écoute…') + ' · ✓ ' + quote; }
+      else setVoice('heard', quote);
+      if (parsed.submit) await perform(() => transmit(true));
+      else if (!listening) input.focus();
+    }
+    // Entrée pendant la dictée : la phrase en cours est ajoutée au prompt et une nouvelle phrase commence aussitôt
+    function commitSegment(newline = true) {
+      const current = session;
+      if (!current) return false;
+      current.newline = newline;
+      session = null; state.session = null;
+      void current.stop();
+      void micStart();
+      return true;
+    }
+    function micStop() { return session?.stop(); }
+    function toggleMic() { if (session) void micStop(); else void micStart(); }
+    mic.addEventListener('mousedown', (e) => e.preventDefault());
+    mic.addEventListener('pointerdown', (e) => { if (Settings.data.voiceMode === 'hold' && e.button === 0) { e.preventDefault(); void micStart(); } });
+    const release = () => { if (Settings.data.voiceMode === 'hold' && session) void micStop(); };
+    mic.addEventListener('pointerup', release);
+    mic.addEventListener('pointerleave', release);
+    mic.addEventListener('click', () => { if (Settings.data.voiceMode !== 'hold') toggleMic(); });
 
     const state = {
-      tab, input, closed: false,
+      tab, input, closed: false, toggleMic, commitSegment,
       focus() {
         (overlay.querySelector('.dlg-input') || overlay.querySelector('.dlg-actions .primary') || (busy ? closeButton : input)).focus();
       },
@@ -193,10 +357,15 @@
         window.removeEventListener('beforeunload', saveFinal);
         if (loaded) void persistDraft().catch((failure) => UI.toast(I18n.t('Brouillon non sauvegardé : {0}', failure.message), { ms: 7000 }));
         state.closed = true;
+        session?.cancel();
+        CAI.setListening?.(tab.space, false);
+        clearTimeout(voiceTimer);
         controller.abort();
         if (fileMenu?.isConnected) UI.closeMenus();
         overlay.remove();
         if (editors.get(tab) === state) editors.delete(tab);
+        opts.onClose?.();
+        if (hosted) return;
         if (focus && !tab.disposed && CAI.activeSpace === tab.space && tab.space.activeTab === tab) tab.term.focus();
       },
     };
@@ -208,6 +377,7 @@
       preview.hidden = true;
       proposalBox.hidden = true;
       count.textContent = I18n.t('{0} caractères · {1} documents', String(input.value.length), String(documents.length));
+      foldInfo.textContent = input.value.trim() ? '· ' + I18n.t('{0} caractères', String(input.value.length)) : '';
       if (save && loaded) {
         saveStatus.textContent = I18n.t('Sauvegarde en attente…');
         clearTimeout(autosaveTimer);
@@ -396,10 +566,33 @@
     }
     function insertText(text) {
       if (input.value.length + text.length > PromptText.MAX_TEXT) throw new Error('Prompt trop long (maximum 64 Ko)');
-      input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
-      changed();
+      input.focus();
+      if (!document.execCommand('insertText', false, text)) { input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end'); changed(); }
       state.focusAfter = input;
     }
+    // Édition « à la voix » : tout passe par execCommand pour que « revenir en arrière » fonctionne
+    function removeRange(start, end) {
+      if (start >= end) return false;
+      input.focus();
+      input.setSelectionRange(start, end);
+      if (!document.execCommand('delete')) { input.setRangeText('', start, end, 'end'); changed(); }
+      return true;
+    }
+    const voiceEdit = {
+      word() {
+        const caret = input.selectionStart;
+        const start = input.value.slice(0, caret).search(/\S+\s*$/);
+        if (start < 0) return;
+        removeRange(input.selectionEnd > caret ? caret : start, input.selectionEnd > caret ? input.selectionEnd : caret);
+      },
+      clear() {
+        if (!input.value) return;
+        removeRange(0, input.value.length);
+        setVoice('idle-note', I18n.t('Tout effacé. Alt+Z pour revenir en arrière.'));
+      },
+      undo() { input.focus(); document.execCommand('undo'); },
+      home() { input.focus(); input.setSelectionRange(0, 0); input.scrollTop = 0; },
+    };
     const options = [
       { name: 'fichier', text: 'Référencer des documents', run: pickDocuments },
       { name: 'selection', text: 'Insérer la sélection du terminal', run: () => {
@@ -475,7 +668,37 @@
     card.addEventListener('keydown', (event) => {
       event.stopPropagation();
       if (event.isComposing) return;
-      if (Platform.primary(event) && !event.shiftKey && !event.altKey && event.key === 'Enter') {
+      const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+      // Pendant l'écoute : ⌫ / ← retirent un mot, ↓ valide la phrase, Échap arrête sans fermer
+      if (session && plain && (event.key === 'Backspace' || event.key === 'ArrowLeft') && session.words().length) {
+        event.preventDefault();
+        session.removeLast();
+        return;
+      }
+      if (session && plain && event.key === 'ArrowDown' && commands.hidden && session.words().length) {
+        event.preventDefault();
+        commitSegment(false);
+        return;
+      }
+      if ((session?.active || starting) && plain && event.key === 'Escape') {
+        event.preventDefault();
+        Voice.stop();
+        return;
+      }
+      if (session && event.key === 'Enter' && plain && commands.hidden) {
+        event.preventDefault();
+        commitSegment();
+        return;
+      }
+      const shortcut = Shortcuts.match(event, Settings.data.shortcuts, Platform.isMac);
+      const editActions = { voiceEditWord: 'word', voiceEditClear: 'clear', voiceEditUndo: 'undo', voiceEditHome: 'home' };
+      if (shortcut === 'voice') {
+        event.preventDefault();
+        toggleMic();
+      } else if (editActions[shortcut]) {
+        event.preventDefault();
+        voiceEdit[editActions[shortcut]]();
+      } else if (Platform.primary(event) && !event.shiftKey && !event.altKey && event.key === 'Enter') {
         event.preventDefault();
         if (!send.disabled) void perform(() => transmit(true));
       } else if (event.key === 'Escape') {
@@ -493,6 +716,7 @@
     renderDocuments();
     changed(false);
     input.focus();
+    if (opts.listen) setTimeout(() => { if (!state.closed) void micStart(); }, 60);
     void perform(async () => {
       await refresh();
       const saved = library.drafts.find((entry) => entry.id === tab.promptDraftId);

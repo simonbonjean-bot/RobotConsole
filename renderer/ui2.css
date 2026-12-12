@@ -52,9 +52,17 @@
 .tabs.drop-end { box-shadow: inset -3px 0 0 var(--accent); }
 body.dragging-tab .space .term-host * { pointer-events: none; }
 body.dragging-tab .tabs-wrap { background: color-mix(in srgb, var(--accent) 6%, transparent); border-radius: 6px 6px 0 0; }
+body.dragging-tab .tabs-wrap { transition: background .12s, box-shadow .12s; }
+body.dragging-tab .tabs-wrap.drop-hot { background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 0 0 0 2px var(--accent), 0 0 14px -2px var(--accent); }
 #btn-new-space.drop-hot { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 25%, var(--panel-2)); }
 .dp-tab { display: flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 8px 8px 0 0; background: var(--panel); border-top: 2px solid var(--accent); font-weight: 600; }
 .dock-layer.tab-mode .dock-preview { --c: var(--accent); }
+.dp-bot { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--c) 22%, transparent); box-shadow: 0 0 18px -4px var(--c); transition: background .2s, box-shadow .2s; }
+.dp-bot.hidden { display: none; }
+.dp-bot .robot { width: 46px; height: 46px; }
+.dp-bot .robot svg { animation: bob .35s ease-in-out infinite alternate; }
+.dp-bot.pop .robot { animation: dp-bot-pop .22s cubic-bezier(.2,1.6,.4,1); }
+@keyframes dp-bot-pop { from { transform: scale(.6) rotate(-8deg); opacity: .4; } to { transform: none; opacity: 1; } }
 
 /* ---------- Espace vide : types + modèles ---------- */
 .empty { overflow: auto; padding: 16px; }

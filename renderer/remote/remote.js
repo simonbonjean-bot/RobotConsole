@@ -6,6 +6,16 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const h = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+  function tabIcon(item) {
+    const icon = h('span', 'tabicon');
+    if (typeof item.iconImage === 'string' && item.iconImage.startsWith('data:image/svg+xml;')) {
+      const img = h('img');
+      img.src = item.iconImage;
+      img.alt = '';
+      icon.appendChild(img);
+    } else icon.textContent = item.icon || (item.kind === 'terminal' ? '>_' : '•');
+    return icon;
+  }
 
   const view = $('#view'), tabsEl = $('#tabs'), titleEl = $('#title'), backBtn = $('#back'), connEl = $('#conn');
   let ws = null, robots = [], route = parseRoute(), reqSeq = 0, gotList = false;
@@ -156,6 +166,7 @@
     switch (m.t) {
       case 'robots': robots = m.robots || []; gotList = true; render(); break;
       case 'speech': showSpeech(m); break;
+      case 'sttPartial': case 'sttProgress': case 'sttFinal': voiceMessage(m); break;
       case 'speechChanged':
         liveSpeech.delete(speechKey(m));
         updateSpeechBubbles();
@@ -186,6 +197,7 @@
       case 'snapshot':
         if (watching && watching.wcId === m.wcId && watching.tabId === m.tabId) renderSnapshot(m.snap);
         break;
+      case 'castStart': case 'castEnd': case 'castFrame': onCast(m); break;
       case 'actionResult': {
         const cb = pending.get(m.req);
         pending.delete(m.req);
@@ -265,6 +277,7 @@
       backBtn.classList.toggle('hidden', !route.key);
       tabsEl.classList.add('hidden');
       titleEl.textContent = 'RobotConsole';
+      titleEl.classList.remove('editable');
       setIcon(null);
       shown = 'list';
       // Lien d'un robot qui n'est (plus) ouvert à distance
@@ -273,7 +286,8 @@
     }
     setIcon(r.svg, r.name);
     backBtn.classList.remove('hidden');
-    titleEl.innerHTML = `<span class="mini">${r.svg || ''}</span><span>${esc(r.name)}</span><span class="pill ${r.mode}">${r.mode === 'control' ? T('contrôle', 'control') : T('lecture', 'read-only')}</span>`;
+    titleEl.innerHTML = `<span class="mini">${r.svg || ''}</span><span class="tname">${esc(r.name)}</span>${r.mode === 'control' ? '<span class="tedit" aria-hidden="true">✎</span>' : ''}<span class="pill ${r.mode}">${r.mode === 'control' ? T('contrôle', 'control') : T('lecture', 'read-only')}</span>`;
+    titleEl.classList.toggle('editable', r.mode === 'control');
     renderTabs(r);
     const tab = r.tabs.find((t) => t.id === route.tabId) || r.tabs.find((t) => t.active) || r.tabs[0];
     if (!tab) { closeTerm(); unwatch(); shown = ''; view.innerHTML = `<div class="empty">${T('Aucun onglet', 'No tabs')}</div>`; return; }
@@ -337,15 +351,259 @@
     tabsEl.innerHTML = '';
     for (const t of r.tabs) {
       const b = h('button', 'tabbtn' + (t.id === cur ? ' on' : '') + (t.exited ? ' exited' : ''));
-      b.innerHTML = `<span>${t.kind === 'terminal' ? '&gt;_' : esc(t.icon || '•')}</span><span class="t">${esc(t.title)}</span>`;
-      b.addEventListener('click', () => go(r.key, t.id));
+      b.append(tabIcon(t), h('span', 't', esc(t.title)));
+      b.addEventListener('click', (e) => {
+        if (b.longPressed) { e.preventDefault(); b.longPressed = false; return; }
+        go(r.key, t.id);
+      });
+      if (r.mode === 'control') onLongPress(b, () => tabMenu(r, t));
       tabsEl.appendChild(b);
+      if (r.mode === 'control') {
+        const close = h('button', 'tabclose', '×');
+        close.setAttribute('aria-label', T(`Fermer ${t.title}`, `Close ${t.title}`));
+        close.addEventListener('click', async () => {
+          if (!confirm(T(`Fermer « ${t.title} » sur le PC ?`, `Close "${t.title}" on the PC?`))) return;
+          const result = await action(r, t.id, 'tab:close');
+          if (result.error) toast(result.error, true);
+        });
+        tabsEl.appendChild(close);
+      }
       if (t.id === cur) requestAnimationFrame(() => b.scrollIntoView({ inline: 'nearest', block: 'nearest' }));
+    }
+    if (r.mode === 'control' && (r.kinds?.length || r.models?.length)) {
+      const select = h('select', 'btn small tabadd');
+      select.setAttribute('aria-label', T('Nouvel onglet : choisir un type', 'New tab: choose a type'));
+      const placeholder = h('option');
+      placeholder.textContent = T('+ Nouvel onglet…', '+ New tab…');
+      placeholder.value = '';
+      select.appendChild(placeholder);
+      const types = h('optgroup');
+      types.label = T('Types d’onglets', 'Tab types');
+      for (const kind of r.kinds || []) {
+        const option = h('option');
+        option.value = kind.id;
+        option.textContent = `${kind.icon || ''} ${kind.label}`;
+        types.appendChild(option);
+      }
+      if (types.children.length) select.appendChild(types);
+      const models = h('optgroup');
+      models.label = T('Modèles', 'Templates');
+      for (const [index, model] of (r.models || []).entries()) {
+        const option = h('option');
+        option.value = `model:${index}`;
+        option.textContent = `${model.iconImage ? '' : model.icon || ''} ${model.name}${model.fromWs ? ' · workspace' : ''}`;
+        models.appendChild(option);
+      }
+      if (models.children.length) select.appendChild(models);
+      select.addEventListener('change', async () => {
+        const model = select.value.startsWith('model:') ? r.models?.[Number(select.value.slice(6))] : null;
+        const kind = model || r.kinds?.find((k) => k.id === select.value);
+        select.value = '';
+        if (!kind) return;
+        const args = model ? { robotKey: r.key, modelId: model.id, fromWs: !!model.fromWs } : { robotKey: r.key, kind: kind.id };
+        if (kind.needsRoot) {
+          args.root = r.workspace?.root || prompt(T('Chemin du dossier sur le PC', 'Folder path on the PC'));
+          if (!args.root?.trim()) return;
+        }
+        if (kind.needsFile) {
+          args.file = prompt(T('Chemin du fichier sur le PC', 'File path on the PC'));
+          if (!args.file?.trim()) return;
+        }
+        select.disabled = true;
+        const result = await action(r, '', 'tab:create', args);
+        select.disabled = false;
+        if (result.error) toast(result.error, true);
+        else if (result.tabId) go(r.key, result.tabId);
+      });
+      tabsEl.appendChild(select);
     }
   }
 
+  // ---------- Appui long sur un onglet : renommer, icône, déplacer, fermer ----------
+  const LONG_PRESS_MS = 500;
+  function onLongPress(el, fn) {
+    let timer = null, x = 0, y = 0;
+    const cancel = () => { clearTimeout(timer); timer = null; };
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      x = e.clientX; y = e.clientY;
+      cancel();
+      timer = setTimeout(() => { timer = null; el.longPressed = true; navigator.vibrate?.(15); fn(); }, LONG_PRESS_MS);
+    });
+    el.addEventListener('pointermove', (e) => { if (timer && Math.hypot(e.clientX - x, e.clientY - y) > 10) cancel(); });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, cancel);
+    // Android et souris : le menu contextuel natif devient notre menu
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (el.longPressed) return;
+      cancel();
+      el.longPressed = true;
+      fn();
+    });
+  }
+
+  // Feuille d'actions en bas de l'écran ; items : { label, icon, danger, action } ou { title }
+  function actionSheet(title, items) {
+    document.querySelector('.asheet-layer')?.remove();
+    const layer = h('div', 'asheet-layer');
+    const panel = h('div', 'asheet');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', title);
+    const head = h('div', 'asheet-title');
+    head.textContent = title;
+    panel.appendChild(head);
+    const close = () => { layer.remove(); for (const b of tabsEl.querySelectorAll('.tabbtn')) b.longPressed = false; };
+    for (const it of items) {
+      if (it.title) { const s = h('div', 'asheet-sub'); s.textContent = it.title; panel.appendChild(s); continue; }
+      const b = h('button', 'asheet-item' + (it.danger ? ' danger' : '') + (it.current ? ' current' : ''));
+      const ic = h('span', 'asheet-icon');
+      ic.textContent = it.icon || '';
+      const lb = h('span', 'asheet-label');
+      lb.textContent = it.label;
+      b.append(ic, lb);
+      b.disabled = !!it.disabled;
+      b.addEventListener('click', () => { close(); it.action?.(); });
+      panel.appendChild(b);
+    }
+    const cancel = h('button', 'asheet-item asheet-cancel', T('Annuler', 'Cancel'));
+    cancel.addEventListener('click', close);
+    panel.appendChild(cancel);
+    layer.addEventListener('click', (e) => { if (e.target === layer) close(); });
+    layer.appendChild(panel);
+    document.body.appendChild(layer);
+    return close;
+  }
+
+  // ---------- Nom et apparence du robot (ouvert en contrôle) ----------
+  const freshRobot = (r) => robots.find((x) => x.wcId === r.wcId && x.key === r.key) || null;
+  titleEl.addEventListener('click', () => {
+    const r = curRobot();
+    if (!r || r.mode !== 'control' || !route.key) return;
+    actionSheet(r.name, [
+      { label: T('Renommer…', 'Rename…'), icon: '✎', action: async () => {
+        const v = prompt(T('Nom du robot (vide : nom automatique)', 'Robot name (empty: automatic name)'), r.name);
+        if (v == null) return;
+        const res = await action(r, '', 'robot:rename', { robotKey: r.key, name: v.trim() });
+        if (res.error) toast(res.error, true); else toast(T(`Renommé en « ${res.name} »`, `Renamed to "${res.name}"`));
+      } },
+      { label: T('Changer l’apparence…', 'Change appearance…'), icon: '🎨', action: () => lookPicker(r) },
+    ]);
+  });
+  function lookPicker(r) {
+    const s = sheet(T(`Apparence de « ${r.name} »`, `Appearance of "${r.name}"`));
+    const help = h('div', 'look-help', T('Touchez un robot pour l’adopter. L’icône choisie sur le PC est conservée.', 'Tap a robot to adopt it. The icon chosen on the PC is kept.'));
+    const grid = h('div', 'look-grid');
+    const foot = h('div', 'look-foot');
+    const more = h('button', 'btn', T('🎲 Autres robots', '🎲 More robots'));
+    foot.appendChild(more);
+    s.body.append(help, grid, foot);
+    let busy = false;
+    const load = async () => {
+      if (busy) return;
+      busy = true;
+      more.disabled = true;
+      grid.innerHTML = `<div class="empty">${T('Chargement…', 'Loading…')}</div>`;
+      const robot = freshRobot(r);
+      const res = robot ? await action(robot, '', 'robot:looks', { robotKey: robot.key }) : { error: T('Robot introuvable', 'Robot not found') };
+      busy = false;
+      more.disabled = false;
+      grid.innerHTML = '';
+      if (res.error) { grid.appendChild(h('div', 'empty', esc(res.error))); return; }
+      for (const look of res.looks || []) {
+        const cell = h('button', 'look-cell' + (look.current ? ' current' : ''));
+        cell.innerHTML = `<div class="robot">${look.svg}</div>`;
+        const name = h('span', 'look-name');
+        name.textContent = look.current ? T(`${look.name} (actuel)`, `${look.name} (current)`) : look.name;
+        cell.appendChild(name);
+        cell.addEventListener('click', async () => {
+          if (look.current || busy) return;
+          busy = true;
+          for (const b of grid.querySelectorAll('button')) b.disabled = true;
+          const target = freshRobot(r);
+          const out = target ? await action(target, '', 'robot:look', { robotKey: target.key, seed: look.seed }) : { error: T('Robot introuvable', 'Robot not found') };
+          busy = false;
+          if (out.error) { toast(out.error, true); for (const b of grid.querySelectorAll('button')) b.disabled = false; return; }
+          toast(T(`Salut, je suis ${look.name} !`, `Hi, I'm ${look.name}!`));
+          history.back();
+        });
+        grid.appendChild(cell);
+      }
+    };
+    more.addEventListener('click', load);
+    load();
+  }
+
+  async function tabEdit(r, t, act, args, ok) {
+    const result = await action(r, t.id, act, args);
+    if (result.error) toast(result.error, true);
+    else if (ok) toast(ok);
+    return result;
+  }
+
+  function tabMenu(r, t) {
+    // Données fraîches : la liste a pu changer depuis l'affichage
+    const robot = robots.find((x) => x.wcId === r.wcId && x.key === r.key) || r;
+    const tab = robot.tabs.find((x) => x.id === t.id);
+    if (!tab || robot.mode !== 'control') return;
+    const zones = robots.filter((x) => x.wcId === robot.wcId && x.key !== robot.key && x.mode === 'control');
+    actionSheet(tab.title, [
+      { label: T('Renommer…', 'Rename…'), icon: '✎', action: () => {
+        const v = prompt(T('Nom de l’onglet (vide : nom automatique)', 'Tab name (empty: automatic name)'), tab.title);
+        if (v == null) return;
+        tabEdit(robot, tab, 'tab:rename', { title: v.trim() });
+      } },
+      { label: T('Changer l’emoji…', 'Change emoji…'), icon: tab.iconImage ? '🏷' : tab.icon || '🏷', action: () => emojiPicker(robot, tab) },
+      { label: T('Icône par défaut', 'Default icon'), icon: '↺', action: () => tabEdit(robot, tab, 'tab:icon', { icon: '' }) },
+      ...(zones.length ? [
+        { title: T('Déplacer vers la zone', 'Move to zone') },
+        ...zones.map((z) => ({ label: z.name, icon: '↦', action: () => tabEdit(robot, tab, 'tab:move', { robotKey: z.key }, T(`Déplacé vers « ${z.name} »`, `Moved to "${z.name}"`)) })),
+      ] : []),
+      { title: '' },
+      { label: T('Fermer l’onglet', 'Close tab'), icon: '✕', danger: true, action: async () => {
+        if (!confirm(T(`Fermer « ${tab.title} » sur le PC ?`, `Close "${tab.title}" on the PC?`))) return;
+        tabEdit(robot, tab, 'tab:close', {});
+      } },
+    ]);
+  }
+
+  const EMOJIS = ['🤖', '🧠', '💻', '🖥', '⚙️', '🛠', '🔧', '🐛', '🧪', '✅', '🚀', '📦', '🗄', '🐳', '🌐', '🔥', '⚡', '📝', '📊', '📈', '🔍', '🔒', '🔑', '💬', '📡', '🎨', '🧩', '📁', '🗂', '⭐', '❤️', '🟢', '🟡', '🔴', '🔵', '🟣', '1️⃣', '2️⃣', '3️⃣', '🅰️'];
+  function emojiPicker(r, t) {
+    document.querySelector('.asheet-layer')?.remove();
+    const layer = h('div', 'asheet-layer');
+    const panel = h('div', 'asheet');
+    const head = h('div', 'asheet-title');
+    head.textContent = T(`Emoji de « ${t.title} »`, `Emoji for "${t.title}"`);
+    const grid = h('div', 'emoji-grid');
+    const close = () => layer.remove();
+    const pick = (icon) => { close(); tabEdit(r, t, 'tab:icon', { icon }); };
+    for (const e of EMOJIS) {
+      const b = h('button', 'emoji-btn' + (t.icon === e ? ' on' : ''));
+      b.textContent = e;
+      b.addEventListener('click', () => pick(e));
+      grid.appendChild(b);
+    }
+    const custom = h('div', 'emoji-custom');
+    const input = h('input');
+    input.placeholder = T('Autre emoji…', 'Other emoji…');
+    input.maxLength = 16;
+    input.setAttribute('aria-label', input.placeholder);
+    const ok = h('button', 'btn primary small', 'OK');
+    const submit = () => { const v = input.value.trim(); if (v) pick(v); };
+    ok.addEventListener('click', submit);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    custom.append(input, ok);
+    const cancel = h('button', 'asheet-item asheet-cancel', T('Annuler', 'Cancel'));
+    cancel.addEventListener('click', close);
+    panel.append(head, grid, custom, cancel);
+    layer.addEventListener('click', (e) => { if (e.target === layer) close(); });
+    layer.appendChild(panel);
+    document.body.appendChild(layer);
+  }
+
   // ---------- Terminal ----------
-  let fontSize = Math.max(12, Math.min(24, Number(localStorageGet('rc-font')) || 14));
+  const MIN_FONT = 4, MAX_FONT = 18, FONT_STEP = 0.5;
+  const savedFont = localStorageGet('rc-font');
+  let fontSize = savedFont === 'auto' ? 0 : Math.max(MIN_FONT, Math.min(MAX_FONT, Number(savedFont) || 12));
   function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
   function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
 
@@ -355,9 +613,9 @@
     if (!tab.sessionId) { view.innerHTML = `<div class="empty">${T('Terminal pas encore démarré…', 'Terminal not started yet…')}</div>`; shown = ''; return; }
     const control = r.mode === 'control';
     const wrap = h('div', 'termwrap');
-    const bar = h('div', 'termbar', `<span>${control ? T('Contrôle : ce que vous tapez part sur le PC', 'Control: what you type goes to the PC') : T('Lecture seule', 'Read-only')}</span><span class="sp"></span>`);
+    const bar = h('div', 'termbar', `${control ? '' : `<span>${T('Lecture seule', 'Read-only')}</span>`}<span class="sp"></span>`);
     const minus = h('button', 'btn small', 'A−'), plus = h('button', 'btn small', 'A+'), fit = h('button', 'btn small', '↔');
-    fit.title = T('Réduire le texte sans le rendre illisible (défilement horizontal si nécessaire)', 'Reduce text without making it unreadable (scroll horizontally if needed)');
+    fit.title = T('Adapter le texte à la largeur de l’écran', 'Fit text to screen width');
     const refresh = h('button', 'btn small', '⟳');
     refresh.title = T('Resynchroniser avec le terminal du PC', 'Resynchronize with the PC terminal');
     bar.append(minus, plus, fit, refresh);
@@ -365,7 +623,7 @@
     wrap.append(bar, scroll);
     view.appendChild(wrap);
     const xterm = new Terminal({
-      fontFamily: 'ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace', fontSize: fontSize || 14, scrollback: 5000,
+      fontFamily: 'ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace', fontSize: fontSize || 12, scrollback: 5000,
       disableStdin: true, cursorBlink: control, convertEol: false, allowProposedApi: true,
       theme: { background: '#000000', foreground: '#c9d1d9' },
     });
@@ -401,9 +659,9 @@
       });
       wrap.append(keyBar(), inputBar());
     }
-    minus.addEventListener('click', () => setFont((xterm.options.fontSize || 11) - 1));
-    plus.addEventListener('click', () => setFont((xterm.options.fontSize || 11) + 1));
-    fit.addEventListener('click', () => { fontSize = 0; localStorageSet('rc-font', ''); fitFont(); });
+    minus.addEventListener('click', () => setFont(xterm.options.fontSize - FONT_STEP));
+    plus.addEventListener('click', () => setFont(xterm.options.fontSize + FONT_STEP));
+    fit.addEventListener('click', () => { fontSize = 0; localStorageSet('rc-font', 'auto'); fitFont(); });
     refresh.addEventListener('click', () => requestTermSnapshot(t));
     send({ t: 'attach', id: tab.sessionId, replay: false });
   }
@@ -522,17 +780,17 @@
   }
   function setFont(px) {
     if (!term) return;
-    fontSize = Math.max(12, Math.min(24, px));
+    fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, px));
     localStorageSet('rc-font', String(fontSize));
     term.xterm.options.fontSize = fontSize;
     followTerm(term);
   }
-  // La largeur du PC reste intacte : on défile horizontalement plutôt que de rendre le texte illisible.
+  // Adapter uniquement la police du miroir, jamais les dimensions du terminal du PC.
   function fitFont() {
     if (!term || fontSize) return;
     const w = term.scroll.clientWidth - 10;
     const cols = term.xterm.cols || 80;
-    const px = Math.max(12, Math.min(15, Math.floor((w / cols) / 0.6)));
+    const px = Math.max(MIN_FONT, Math.min(12, Math.floor((w / cols) / 0.6 / FONT_STEP) * FONT_STEP));
     term.xterm.options.fontSize = px;
   }
   function viewportChanged() {
@@ -597,6 +855,80 @@
     }
     return bar;
   }
+  // ---------- Parler au robot (micro du téléphone, transcription Whisper sur le PC) ----------
+  const WORKLET = "class R extends AudioWorkletProcessor{process(i){const c=i[0][0];if(c)this.port.postMessage(c.slice());return true}}registerProcessor('rc-rec',R)";
+  let voice = null; // session en cours { stop(), cancel(), ui }
+  function voiceMessage(m) {
+    const ui = voice?.ui || voiceUi;
+    if (!ui) return;
+    if (m.t === 'sttPartial') { ui.text.textContent = m.text; ui.text.classList.add('live'); ui.text.scrollTop = ui.text.scrollHeight; }
+    else if (m.t === 'sttProgress') ui.text.textContent = T('Le PC télécharge le modèle vocal… ', 'The PC is downloading the voice model… ') + (m.total ? Math.round(m.loaded / m.total * 100) : 0) + ' %';
+    else if (m.t === 'sttFinal') ui.final(m);
+  }
+  let voiceUi = null;
+  async function voiceStart(ui) {
+    if (voice) return;
+    if (!navigator.mediaDevices?.getUserMedia) { toast(T('Le micro demande une connexion sécurisée : utilisez le relais (HTTPS).', 'The microphone needs a secure connection: use the relay (HTTPS).'), true); return; }
+    let stream, ctx;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      await ctx.resume();
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
+      try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+    } catch (e) {
+      stream?.getTracks().forEach((t) => t.stop());
+      toast(T('Micro refusé ou indisponible.', 'Microphone denied or unavailable.'), true);
+      return;
+    }
+    const source = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, 'rc-rec');
+    source.connect(node);
+    const ratio = ctx.sampleRate / 16000;
+    let acc = [], accLen = 0, pos = 0, spoke = 0, lastVoice = 0, stopped = false;
+    const t0 = performance.now();
+    const flush = () => {
+      if (!accLen) return;
+      const out = new Int16Array(accLen);
+      let k = 0;
+      for (const part of acc) for (let i = 0; i < part.length; i++) out[k++] = Math.max(-1, Math.min(1, part[i])) * 32767;
+      acc = []; accLen = 0;
+      let bin = '';
+      const bytes = new Uint8Array(out.buffer);
+      for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      send({ t: 'sttChunk', data: btoa(bin) });
+    };
+    node.port.onmessage = (e) => {
+      if (stopped) return;
+      const c = e.data;
+      let sum = 0;
+      for (let i = 0; i < c.length; i++) sum += c[i] * c[i];
+      const level = Math.sqrt(sum / c.length);
+      ui.bars.style.setProperty('--lvl', Math.min(1, level * 9).toFixed(2));
+      const now = performance.now();
+      if (level > 0.02) { if (!spoke) spoke = now; lastVoice = now; }
+      // Rééchantillonnage vers 16 kHz (moyenne par fenêtre)
+      const down = [];
+      for (let i = 0; i < c.length; i++) { pos += 1; if (pos >= ratio) { pos -= ratio; down.push(c[i]); } }
+      if (down.length) { acc.push(Float32Array.from(down)); accLen += down.length; }
+      if (accLen >= 8000) flush();
+      if (spoke && now - lastVoice > 1700) stop();           // s'arrête au silence
+      else if (!spoke && now - t0 > 9000) cancel();
+      else if (now - t0 > 100000) stop();
+    };
+    function release() {
+      stopped = true; node.port.onmessage = null;
+      try { source.disconnect(); node.disconnect(); } catch {}
+      stream.getTracks().forEach((t) => t.stop());
+      ctx.close().catch(() => {});
+    }
+    function stop() { if (stopped) return; flush(); release(); ui.state('thinking'); send({ t: 'sttStop' }); voiceUi = ui; voice = null; }
+    function cancel() { if (stopped) return; release(); send({ t: 'sttCancel' }); voice = null; ui.state('idle'); }
+    voice = { stop, cancel, ui };
+    send({ t: 'sttStart' });
+    ui.state('listening');
+  }
+
   function inputBar() {
     const f = h('form', 'inputbar');
     const inp = h('input');
@@ -609,7 +941,73 @@
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && e.isComposing) e.preventDefault();
     });
-    f.append(inp, go);
+    // Panneau vocal : niveau, texte en direct, outils d'édition
+    const panel = h('div', 'voicebar hidden');
+    const bars = h('div', 'voice-bars');
+    for (let i = 0; i < 9; i++) bars.appendChild(h('i'));
+    const vtext = h('div', 'voice-text');
+    const tools = h('div', 'voice-tools');
+    const edit = {
+      home: () => { inp.focus(); inp.setSelectionRange(0, 0); },
+      undo: () => { inp.focus(); document.execCommand('undo'); },
+      word: () => {
+        inp.focus();
+        const start = inp.value.slice(0, inp.selectionStart).search(/\S+\s*$/);
+        if (start < 0) return;
+        inp.setSelectionRange(start, inp.selectionStart);
+        if (!document.execCommand('delete')) inp.setRangeText('', start, inp.selectionEnd, 'end');
+      },
+      clear: () => {
+        if (!inp.value) return;
+        inp.focus(); inp.select();
+        if (!document.execCommand('delete')) inp.value = '';
+      },
+    };
+    for (const [k, icon, title] of [['home', '⏮', T('Début', 'Start')], ['undo', '↶', T('Retour', 'Undo')], ['word', '⌫', T('Dernier mot', 'Last word')], ['clear', '🗑', T('Tout effacer', 'Clear all')]]) {
+      const b = h('button', 'key vtool', icon);
+      b.type = 'button'; b.title = title; b.setAttribute('aria-label', title);
+      b.addEventListener('pointerdown', (e) => e.preventDefault());
+      b.addEventListener('click', edit[k]);
+      tools.appendChild(b);
+    }
+    const vstop = h('button', 'btn vstop', '■');
+    vstop.type = 'button';
+    vstop.addEventListener('pointerdown', (e) => e.preventDefault());
+    panel.append(bars, vtext, vstop, tools);
+    const mic = h('button', 'btn micbtn', '🎙');
+    mic.type = 'button';
+    mic.setAttribute('aria-label', T('Parler', 'Talk'));
+    mic.addEventListener('pointerdown', (e) => e.preventDefault());
+    let idleTimer;
+    const ui = {
+      bars, text: vtext,
+      state(kind) {
+        clearTimeout(idleTimer);
+        panel.classList.toggle('hidden', kind === 'idle' && !vtext.dataset.keep);
+        panel.classList.toggle('listening', kind === 'listening');
+        panel.classList.toggle('thinking', kind === 'thinking');
+        mic.classList.toggle('on', kind === 'listening');
+        if (kind === 'listening') { vtext.textContent = T('Je t’écoute…', 'Listening…'); vtext.classList.remove('live'); delete vtext.dataset.keep; }
+        if (kind === 'thinking') vtext.classList.add('final');
+        else vtext.classList.remove('final');
+      },
+      final(m) {
+        voiceUi = null;
+        if (m.error) { toast(m.error, true); this.state('idle'); return; }
+        if (m.empty) { vtext.textContent = T('Je n’ai rien entendu. Réessaie ?', 'I didn’t hear anything. Try again?'); this.state('idle-note'); idleTimer = setTimeout(() => panel.classList.add('hidden'), 2500); return; }
+        inp.focus();
+        const before = inp.value.slice(0, inp.selectionStart);
+        const text = (before && !/\s$/.test(before) ? ' ' : '') + m.text;
+        if (!document.execCommand('insertText', false, text)) inp.setRangeText(text, inp.selectionStart, inp.selectionEnd, 'end');
+        vtext.textContent = '« ' + m.text + ' »';
+        vtext.dataset.keep = '1';
+        panel.classList.remove('listening', 'thinking'); mic.classList.remove('on');
+        if (m.submit) f.requestSubmit();
+      },
+    };
+    mic.addEventListener('click', () => { if (voice) voice.stop(); else void voiceStart(ui); });
+    vstop.addEventListener('click', () => voice?.stop());
+    f.append(panel, mic, inp, go);
     f.addEventListener('submit', (e) => {
       e.preventDefault();
       if (!term || term.mode !== 'control') return;
@@ -634,7 +1032,7 @@
     view.innerHTML = '<div class="empty">…</div>';
     send({ t: 'watch', wcId: r.wcId, tabId: tab.id });
   }
-  function unwatch() { if (watching) { send({ t: 'unwatch' }); watching = null; } }
+  function unwatch() { bcast = null; if (watching) { send({ t: 'unwatch' }); watching = null; } }
 
   const canRun = (a) => watching && (watching.robot.mode === 'control' || a.read);
   async function runAction(a, args = {}) {
@@ -660,6 +1058,7 @@
 
   function renderSnapshot(snap) {
     if (!watching) return;
+    if (snap?.browser && !snap.error) { renderBrowser(snap); return; }
     const keep = view.scrollTop;
     view.innerHTML = '';
     if (!snap || snap.unavailable) { view.innerHTML = `<div class="empty">${T('Aperçu indisponible pour ce type d\'onglet', 'No preview for this tab type')}</div>`; return; }
@@ -693,6 +1092,187 @@
     }
     view.scrollTop = keep;
   }
+
+  // ---------- Onglet navigateur : la page tourne sur le PC et s'affiche ici en images (localhost compris) ----------
+  let bcast = null; // { tabId, wrap, img, status, input, w, h, mobile, active, control }
+  const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/i;
+  function browserURL(value) {
+    const text = String(value || '').trim();
+    if (!text || text === 'about:blank') return 'about:blank';
+    const bare = !/^[a-z][a-z\d+.-]*:\/\//i.test(text);
+    const url = new URL(bare ? `${/^(localhost|127\.|\[::1\]|0\.0\.0\.0|\d+\.\d+\.\d+\.\d+)(:|\/|$)/i.test(text) ? 'http' : 'https'}://${text}` : text);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error(T('Adresse HTTP ou HTTPS requise', 'An HTTP or HTTPS URL is required'));
+    return url.href;
+  }
+  function castStart() {
+    if (!bcast || !watching) return;
+    const r = bcast.img.parentElement.getBoundingClientRect();
+    bcast.active = false;
+    bcast.status.textContent = T('Connexion à la page du PC…', 'Connecting to the PC page…');
+    bcast.status.hidden = false;
+    send({ t: 'cast', wcId: watching.wcId, tabId: watching.tabId, width: Math.round(r.width), height: Math.round(r.height), dpr: devicePixelRatio || 1, mobile: bcast.mobile });
+    // Sans réponse, le message reste explicite au lieu de « Connexion… » sans fin
+    const b = bcast;
+    clearTimeout(b.timer);
+    b.timer = setTimeout(() => {
+      if (bcast !== b || !b.status.isConnected || b.status.hidden) return;
+      b.retry = true;
+      b.status.textContent = b.active
+        ? T('Aucune image reçue du PC. Touchez pour réessayer.', 'No image received from the PC. Tap to retry.')
+        : T('Le PC ne répond pas. Si RobotConsole vient d’être mis à jour, redémarrez-le sur le PC. Touchez pour réessayer.', 'The PC is not responding. If RobotConsole was just updated, restart it on the PC. Tap to retry.');
+    }, 8000);
+  }
+  function castInput(ev) { if (bcast?.active && bcast.control) send({ t: 'castInput', ev }); }
+  function onCast(m) {
+    if (!bcast || !watching || m.tabId !== watching.tabId) return;
+    if (m.t === 'castStart') { bcast.active = true; bcast.control = !!m.control; bcast.wrap.classList.toggle('readonly', !m.control); return; }
+    if (m.t === 'castEnd') {
+      clearTimeout(bcast.timer);
+      bcast.active = false;
+      bcast.retry = !!m.error; // nouvel essai au prochain aperçu (page pas encore chargée…)
+      bcast.status.hidden = false;
+      bcast.status.textContent = m.error ? m.error
+        : m.reason === 'replaced' ? T('Page affichée sur un autre appareil. Touchez pour la reprendre.', 'Page shown on another device. Tap to take it back.')
+        : T('Diffusion arrêtée.', 'Streaming stopped.');
+      if (!m.error && m.reason !== 'replaced') { const b = bcast; setTimeout(() => { if (bcast === b && !b.active) castStart(); }, 1500); }
+      return;
+    }
+    if (m.t === 'castFrame') {
+      const b = bcast;
+      b.w = m.w || b.w; b.h = m.h || b.h;
+      clearTimeout(b.timer);
+      b.img.onload = b.img.onerror = () => { b.status.hidden = true; send({ t: 'castAck' }); };
+      b.img.src = 'data:image/jpeg;base64,' + m.data;
+    }
+  }
+  // Position du doigt en pixels CSS de la page du PC
+  function castPoint(e) {
+    const r = bcast.img.getBoundingClientRect();
+    return { x: Math.round((e.clientX - r.left) * (bcast.w || r.width) / r.width), y: Math.round((e.clientY - r.top) * (bcast.h || r.height) / r.height) };
+  }
+  function castGestures(img) {
+    let down = null, raf = 0, last = null;
+    img.addEventListener('pointerdown', (e) => {
+      if (!bcast?.control) return;
+      e.preventDefault();
+      img.setPointerCapture?.(e.pointerId);
+      const p = castPoint(e);
+      down = { ...p, sx: e.clientX, sy: e.clientY, px: e.clientX, py: e.clientY, moved: false };
+      if (bcast.mobile) castInput({ type: 'touch', phase: 'down', ...p });
+    });
+    img.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      last = e;
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (!down || !last) return;
+        if (Math.hypot(last.clientX - down.sx, last.clientY - down.sy) > 8) down.moved = true;
+        if (bcast.mobile) castInput({ type: 'touch', phase: 'move', ...castPoint(last) });
+        else if (down.moved) {
+          const k = (bcast.w || 1) / img.getBoundingClientRect().width;
+          castInput({ type: 'wheel', ...castPoint(last), dx: (down.px - last.clientX) * k, dy: (down.py - last.clientY) * k });
+          down.px = last.clientX; down.py = last.clientY;
+        }
+      });
+    });
+    const up = (e) => {
+      if (!down) return;
+      cancelAnimationFrame(raf); raf = 0;
+      const p = castPoint(e);
+      if (bcast.mobile) castInput({ type: 'touch', phase: 'up', ...p });
+      else if (!down.moved) castInput({ type: 'click', ...p });
+      down = null; last = null;
+    };
+    img.addEventListener('pointerup', up);
+    img.addEventListener('pointercancel', up);
+    img.addEventListener('wheel', (e) => { if (!bcast?.control) return; e.preventDefault(); castInput({ type: 'wheel', ...castPoint(e), dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+    img.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  function renderBrowser(snap) {
+    const current = $('.browserwrap', view);
+    if (current && bcast?.wrap === current && bcast.tabId === watching.tabId) {
+      // Les aperçus arrivent toutes les deux secondes : on ne met à jour que l'adresse
+      if (document.activeElement !== bcast.input && snap.browser.url) bcast.input.value = snap.browser.url;
+      if (bcast.external) { bcast.external.hidden = !externalHref(snap.browser.url); bcast.external.href = externalHref(snap.browser.url) || '#'; }
+      if (!bcast.active && bcast.retry) { bcast.retry = false; castStart(); }
+      return;
+    }
+    view.innerHTML = '';
+    const wrap = h('div', 'browserwrap');
+    const bar = h('form', 'browserbar');
+    const btn = (label, title, fn) => { const b = h('button', 'btn small ctl', label); b.type = 'button'; b.title = title; b.addEventListener('click', fn); return b; };
+    const back = btn('←', T('Précédent', 'Back'), () => castInput({ type: 'back' }));
+    const reload = btn('⟳', T('Recharger', 'Reload'), () => castInput({ type: 'reload' }));
+    const input = h('input', 'ctl');
+    input.type = 'text';
+    input.inputMode = 'url';
+    input.autocapitalize = 'off'; input.autocomplete = 'off'; input.spellcheck = false;
+    input.setAttribute('aria-label', T('Adresse web', 'Web address'));
+    input.value = snap.browser.url || '';
+    const mode = btn('', '', () => { bcast.mobile = !bcast.mobile; localStorage.rcCastMobile = bcast.mobile ? '1' : '0'; paintMode(); castStart(); });
+    mode.classList.remove('ctl');
+    const paintMode = () => { mode.textContent = bcast.mobile ? '📱' : '🖥'; mode.title = bcast.mobile ? T('Affichage mobile (cliquer pour bureau)', 'Mobile view (tap for desktop)') : T('Affichage bureau (cliquer pour mobile)', 'Desktop view (tap for mobile)'); };
+    const external = h('a', 'btn small', '↗');
+    external.target = '_blank'; external.rel = 'noopener noreferrer';
+    external.title = T('Ouvrir dans le navigateur du téléphone', 'Open in the phone browser');
+    bar.addEventListener('submit', (e) => {
+      e.preventDefault();
+      try { const url = browserURL(input.value); input.value = url; input.blur(); castInput({ type: 'url', url }); } catch (err) { toast(err.message, true); }
+    });
+    bar.append(back, reload, input, mode, external);
+    const screen = h('div', 'browserscreen');
+    const img = h('img', 'browserimg');
+    img.alt = '';
+    img.draggable = false;
+    const status = h('div', 'browserstatus');
+    screen.append(img, status);
+    status.addEventListener('click', () => { if (bcast && !bcast.active) castStart(); }); // reprendre la page affichée ailleurs
+    // Saisie au clavier : le texte tapé ici part dans le champ actif de la page
+    const kbd = h('form', 'browserkbd ctl');
+    const typed = h('input');
+    typed.placeholder = T('Taper dans la page…', 'Type into the page…');
+    typed.autocapitalize = 'off'; typed.autocomplete = 'off'; typed.spellcheck = false;
+    typed.setAttribute('autocorrect', 'off');
+    let prev = '';
+    typed.addEventListener('input', () => {
+      const v = typed.value;
+      if (v.startsWith(prev)) { if (v.length > prev.length) castInput({ type: 'text', text: v.slice(prev.length) }); }
+      else {
+        let i = 0; while (i < v.length && v[i] === prev[i]) i++;
+        for (let n = prev.length - i; n > 0; n--) castInput({ type: 'key', key: 'Backspace' });
+        if (v.length > i) castInput({ type: 'text', text: v.slice(i) });
+      }
+      prev = v;
+    });
+    kbd.addEventListener('submit', (e) => { e.preventDefault(); castInput({ type: 'key', key: 'Enter' }); typed.value = ''; prev = ''; });
+    const key = (label, k) => { const b = h('button', 'btn small', label); b.type = 'button'; b.addEventListener('pointerdown', (e) => e.preventDefault()); b.addEventListener('click', () => { castInput({ type: 'key', key: k }); if (k === 'Backspace' && prev) { prev = prev.slice(0, -1); typed.value = prev; } }); return b; };
+    const enter = h('button', 'btn small', '⏎'); enter.type = 'submit'; enter.addEventListener('pointerdown', (e) => e.preventDefault());
+    kbd.append(typed, key('⌫', 'Backspace'), key('⇥', 'Tab'), enter);
+    wrap.append(bar, screen, kbd);
+    view.appendChild(wrap);
+    bcast = { tabId: watching.tabId, wrap, img, status, input, external, w: 0, h: 0, mobile: localStorage.rcCastMobile !== '0', active: false, control: watching.robot.mode === 'control' };
+    wrap.classList.toggle('readonly', !bcast.control);
+    external.hidden = !externalHref(snap.browser.url);
+    external.href = externalHref(snap.browser.url) || '#';
+    paintMode();
+    castGestures(img);
+    requestAnimationFrame(castStart);
+  }
+  // Lien ouvrable directement sur le téléphone (un localhost n'existe que sur le PC, sauf en réseau local)
+  function externalHref(value) {
+    try {
+      const url = new URL(value);
+      if (!['http:', 'https:'].includes(url.protocol)) return null;
+      if (LOCAL_HOST.test(url.hostname)) { if (window.RC_RELAY) return null; url.hostname = location.hostname; }
+      return url.href;
+    } catch { return null; }
+  }
+  let castResize = 0;
+  addEventListener('resize', () => {
+    clearTimeout(castResize);
+    castResize = setTimeout(() => { if (bcast?.wrap.isConnected && document.activeElement?.tagName !== 'INPUT') castStart(); }, 400);
+  });
 
   function itemEl(it) {
     const el = h('div', 'item ' + (it.status ? 's-' + it.status : 'plain'));
@@ -811,6 +1391,70 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { t.className = ''; }, 2600);
   }
+  // ---------- Réglages de l'ordinateur (via le relais) : workspaces, mise en veille ----------
+  function pcRequest(msg, ms = 10000) {
+    return new Promise((resolve) => {
+      if (ws?.readyState !== 1) return resolve({ error: T('Connexion interrompue', 'Disconnected') });
+      const req = ++reqSeq;
+      const timer = setTimeout(() => { pending.delete(req); resolve({ error: T('Pas de réponse', 'No response') }); }, ms);
+      pending.set(req, (r) => { clearTimeout(timer); resolve(r); });
+      send({ ...msg, req });
+    });
+  }
+  function openPcSettings() {
+    const s = sheet(window.RC_RELAY?.host?.name || T('Ordinateur', 'Computer'));
+    const box = h('div', 'section');
+    s.body.appendChild(box);
+    const wsTitle = h('h4', '', T('Workspaces', 'Workspaces'));
+    const wsList = h('div', '');
+    wsList.innerHTML = `<div class="empty">${T('Chargement…', 'Loading…')}</div>`;
+    const pwTitle = h('h4', '', T('Alimentation', 'Power'));
+    const sleepItem = h('div', 'item plain');
+    sleepItem.innerHTML = `<div class="row1"><span class="lbl">${T('Mettre en veille', 'Sleep')}</span></div><div class="meta">${T('Le PC devra être réveillé sur place ; il se reconnecte ensuite tout seul au relais.', 'The PC must be woken up locally; it then reconnects to the relay by itself.')}</div>`;
+    const sleepActs = h('div', 'iacts');
+    const sleepBtn = h('button', 'btn danger small', T('Mettre le PC en veille', 'Put the PC to sleep'));
+    sleepActs.appendChild(sleepBtn);
+    sleepItem.appendChild(sleepActs);
+    box.append(wsTitle, wsList, pwTitle, sleepItem);
+
+    sleepBtn.addEventListener('click', async () => {
+      if (!confirm(T('Mettre le PC en veille ?', 'Put the PC to sleep?'))) return;
+      sleepBtn.disabled = true;
+      const r = await pcRequest({ t: 'sleep' });
+      sleepBtn.disabled = false;
+      toast(r.error || T('PC mis en veille', 'PC going to sleep'), !!r.error);
+    });
+
+    const renderWs = (list) => {
+      wsList.innerHTML = '';
+      if (!list.length) { wsList.innerHTML = `<div class="empty">${T('Aucun workspace sur ce PC.', 'No workspace on this PC.')}</div>`; return; }
+      for (const w of list) {
+        const it = h('div', 'item ' + (w.open ? 's-ok' : 'plain'));
+        it.innerHTML = `<div class="row1"><span class="lbl">${esc(w.name)}</span><span class="badge">${w.open ? T('ouvert', 'open') : T('fermé', 'closed')}</span></div><div class="det">${esc(w.root)}</div>`;
+        const acts = h('div', 'iacts');
+        const b = h('button', 'btn small' + (w.open ? ' danger' : ' primary'), w.open ? T('Fermer', 'Close') : T('Ouvrir', 'Open'));
+        b.addEventListener('click', async () => {
+          if (w.open && !confirm(T(`Fermer le workspace « ${w.name} » sur le PC ?`, `Close the "${w.name}" workspace on the PC?`))) return;
+          for (const x of wsList.querySelectorAll('button')) x.disabled = true;
+          b.textContent = w.open ? T('Fermeture…', 'Closing…') : T('Ouverture…', 'Opening…');
+          const r = await pcRequest({ t: w.open ? 'wsClose' : 'wsOpen', root: w.root }, 30000);
+          if (r.error) toast(r.error, true);
+          else toast(w.open ? T('Workspace fermé', 'Workspace closed') : T('Workspace ouvert', 'Workspace opened'));
+          if (r.list) renderWs(r.list); else load();
+        });
+        acts.appendChild(b);
+        it.appendChild(acts);
+        wsList.appendChild(it);
+      }
+    };
+    const load = async () => {
+      const r = await pcRequest({ t: 'workspaces' });
+      if (r.error) { wsList.innerHTML = ''; wsList.appendChild(h('div', 'empty', esc(r.error))); return; }
+      renderWs(r.list || []);
+    };
+    load();
+  }
+
   // Retour au premier plan (téléphone sorti de veille) : reconnexion immédiate
   document.addEventListener('visibilitychange', () => { if (!document.hidden && ws?.readyState !== 1 && ws?.readyState !== 0) connect(); });
 
@@ -820,6 +1464,12 @@
     sw.style.fontSize = '20px';
     sw.addEventListener('click', () => window.RC_RELAY.switchPc());
     connEl.before(sw);
+    const pc = h('button', 'hpill', '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>');
+    pc.append('PC');
+    pc.title = T('Réglages de l\'ordinateur', 'Computer settings');
+    pc.setAttribute('aria-label', pc.title);
+    pc.addEventListener('click', openPcSettings);
+    sw.before(pc);
     connEl.title = window.RC_RELAY.host?.name || '';
   }
   connect();

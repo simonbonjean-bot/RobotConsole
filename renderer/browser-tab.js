@@ -7,6 +7,17 @@
     if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Utilisez une adresse HTTP ou HTTPS.');
     return url.href;
   }
+  const mounted = new Set();
+  // Page pilotée depuis le téléphone : le webview prend la taille de son écran, hors de la vue du PC
+  window.api?.onBrowserCast?.((guestId, size) => {
+    for (const tab of mounted) {
+      let id = null;
+      try { id = tab.browser.getWebContentsId(); } catch {}
+      if (id !== guestId) continue;
+      tab.castFloat(size);
+      tab.castNote.hidden = !size;
+    }
+  });
   const BrowserTab = {
     icon: '🌐', defaultTitle: () => 'Navigateur',
     mount(tab, spec) {
@@ -49,11 +60,18 @@
       view.addEventListener('did-start-loading', () => { status.textContent = 'Chargement…'; });
       view.addEventListener('did-stop-loading', () => { if (status.textContent === 'Chargement…') status.textContent = ''; });
       view.addEventListener('did-fail-load', (e) => { if (e.isMainFrame && e.errorCode !== -3) status.textContent = `Chargement impossible : ${e.errorDescription}`; });
+      const castNote = h('div', 'set-help', '📱 Page affichée et pilotée sur le téléphone');
+      castNote.style.cssText = 'padding:24px;text-align:center';
+      castNote.hidden = true;
+      slot.appendChild(castNote);
+      tab.castNote = castNote;
       tab.pane.append(bar, status, slot);
       // Le webview doit rester connecté : déplacer son parent recrée la page Electron.
       const float = UI.floatWebview(view, slot);
       tab.syncBrowser = float.sync;
-      tab.disposeBrowser = float.dispose;
+      tab.disposeBrowser = () => { mounted.delete(tab); float.dispose(); };
+      tab.castFloat = float.cast;
+      mounted.add(tab);
       tab.browser = view; tab.address = input; tab.navigate = navigate;
       navigate(spec.url || 'about:blank');
     },
@@ -61,10 +79,11 @@
     dispose(tab) { tab.disposeBrowser(); },
     serialize(tab) { return { url: tab.url }; },
 
-    // Accès à distance (téléphone / tablette) : la page reste affichée sur le PC, le téléphone en voit une capture
     remoteReadActions: ['shot'],
     remoteSnapshot(tab) {
-      return { summary: tab.url, actions: [{ id: 'shot', label: '📷 Capture', read: true }, { id: 'reload', label: '⟳ Recharger' }, { id: 'back', label: '← Précédent' }, { id: 'go', label: '↗ Aller à…', prompt: 'Adresse' }], sections: [] };
+      let guestId = null;
+      try { guestId = tab.browser.getWebContentsId(); } catch {} // pas encore attaché au DOM
+      return { browser: { url: tab.url, guestId }, summary: tab.url, actions: [{ id: 'shot', label: '📷 Capture', read: true }, { id: 'reload', label: '⟳ Recharger' }, { id: 'back', label: '← Précédent' }, { id: 'go', label: '↗ Aller à…', prompt: 'Adresse' }], sections: [] };
     },
     async remoteAction(tab, action, { value } = {}) {
       const v = tab.browser;

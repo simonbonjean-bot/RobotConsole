@@ -30,12 +30,12 @@
   // Anciens « modèles d'espace » (plusieurs onglets) -> un modèle par onglet
   function fromLegacy(templates) {
     const out = [];
-    for (const t of templates || []) {
+    for (const [templateIndex, t] of (templates || []).entries()) {
       const tabs = t.tabs?.length ? t.tabs : [{ kind: 'terminal' }];
       tabs.forEach((tab, i) => {
         const kind = tab.kind || 'terminal';
         out.push({
-          id: uid() + i, name: tabs.length > 1 ? `${t.name || 'Modèle'} · ${tab.title || KINDS[kind]?.label || kind}` : (t.name || 'Modèle'),
+          id: `legacy-${encodeURIComponent(t.id || t.name || 'template')}-${templateIndex}-${i}`, name: tabs.length > 1 ? `${t.name || 'Modèle'} · ${tab.title || KINDS[kind]?.label || kind}` : (t.name || 'Modèle'),
           icon: KINDS[kind]?.icon || '>_', kind, shellId: tab.shellId || '', dir: tab.cwd || tab.root || '', commands: tab.commands || '',
         });
       });

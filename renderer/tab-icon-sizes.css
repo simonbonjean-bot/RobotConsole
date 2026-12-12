@@ -1,0 +1,15 @@
+/* La taille des pictogrammes reste indépendante de la densité des boutons. */
+:root { --tab-icon-size: 14px; --sidebar-tab-icon-size: 14px; }
+#spaces .tabs .tab-icon { display: inline-flex; align-items: center; justify-content: center; width: var(--tab-icon-size); height: var(--tab-icon-size); min-width: var(--tab-icon-size); flex: 0 0 var(--tab-icon-size); font-size: var(--tab-icon-size); line-height: 1; }
+#spaces .tabs .tab-icon :is(svg, img) { width: var(--tab-icon-size); height: var(--tab-icon-size); max-width: var(--tab-icon-size); max-height: var(--tab-icon-size); }
+#spaces .tabs .tab-icon :is(.tm-ico, .kind-docker, .kind-term) { font-size: var(--tab-icon-size); }
+#crew .crew-tab:not(.crew-count):not(.more) { font-size: var(--tab-icon-size); min-width: max(24px, calc(var(--tab-icon-size) + 6px)); height: max(24px, calc(var(--tab-icon-size) + 8px)); }
+#crew .crew-tab:not(.crew-count):not(.more) :is(.tm-ico, .kind-docker, .kind-term) { font-size: var(--tab-icon-size); }
+#crew .crew-tab:not(.crew-count):not(.more) :is(svg, img) { width: var(--tab-icon-size); height: var(--tab-icon-size); max-width: var(--tab-icon-size); max-height: var(--tab-icon-size); }
+#navigation .nav-tab-emoji { font-size: var(--sidebar-tab-icon-size); width: max(24px, calc(var(--sidebar-tab-icon-size) + 6px)); height: max(28px, calc(var(--sidebar-tab-icon-size) + 6px)); flex-basis: max(24px, calc(var(--sidebar-tab-icon-size) + 6px)); line-height: 1; }
+#navigation .nav-tab-emoji :is(svg, img) { width: var(--sidebar-tab-icon-size); height: var(--sidebar-tab-icon-size); max-width: var(--sidebar-tab-icon-size); max-height: var(--sidebar-tab-icon-size); }
+#navigation .nav-tab-emoji :is(.tm-ico, .kind-docker, .kind-term) { font-size: var(--sidebar-tab-icon-size); }
+#navigation .nav-command .robot-action-icon, #navigation .nav-command-icon,
+#navigation .nav-speak > svg, #spaces .space-head .robot-action-btn .robot-action-icon,
+#spaces .tabs .close .robot-action-icon, #set-icons .icon-live-button .robot-action-icon { width: var(--action-icon-size); height: var(--action-icon-size); flex-basis: var(--action-icon-size); }
+#spaces .tabs .close, #spaces .space-head .robot-action-btn, #nav-models, #nav-add-screen, #nav-open-workspace, #nav-new-zone { min-width: 24px; min-height: 24px; }

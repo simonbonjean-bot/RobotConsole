@@ -2,7 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const SKILLS = ['robot-say', 'robot-open', 'robot-services', 'robot-tests'];
+const SKILLS = [
+  'robot-say', 'robot-open', 'robot-services', 'robot-tests', 'robot-rename-tab',
+  'robot-open-url', 'robot-run-tests', 'robot-service-logs', 'robot-workspace-setup', 'robot-task-layout', 'robot-diagnose',
+];
 
 function inspect(root, skills = SKILLS) {
   if (!skills.length || skills.some((skill) => !SKILLS.includes(skill)) || new Set(skills).size !== skills.length) {

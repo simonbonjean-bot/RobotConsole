@@ -16,7 +16,7 @@
     defaultTitle() { return 'Services'; },
 
     mount(tab, spec) {
-      const s = tab.s = { root: spec.root, defs: [], status: {}, selected: spec.selected || null, logSession: null };
+      const s = tab.s = { root: spec.root, autostart: spec.autostart, defs: [], status: {}, selected: spec.selected || null, logSession: null };
       tab.pane.classList.add('services-pane', 'tool-pane');
       const bar = h('div', 'tool-bar');
       s.badge = h('span', 'tool-badge', `🛰 ${esc((Platform.pathKey(CAI.ws?.root) === Platform.pathKey(spec.root) ? CAI.ws?.name : spec.root.split(/[\\/]/).pop()) || 'Services')}`);
@@ -43,7 +43,7 @@
       tab.pane.append(bar, main);
       s.list.innerHTML = '<div class="tool-empty"><div class="spinner"></div>Chargement des services…</div>';
       tabs.add(tab);
-      api.svcOpen(s.root).then((snap) => { update(tab, snap); greet(tab); });
+      api.svcOpen(s.root, { autostart: s.autostart }).then((snap) => { update(tab, snap); greet(tab); });
       s.tick = setInterval(() => { if (tab.pane.offsetParent) tick(tab); }, 1000);
     },
 
@@ -56,7 +56,7 @@
       tab.s.term?.dispose();
       tabs.delete(tab);
     },
-    serialize(tab) { return { root: tab.s.root, selected: tab.s.selected || undefined }; },
+    serialize(tab) { return { root: tab.s.root, autostart: tab.s.autostart, selected: tab.s.selected || undefined }; },
     applyTheme(tab) { if (tab.s.term) tab.s.term.options.theme = Themes.terminal(tab.space.bot); },
 
     // Accès à distance (téléphone / tablette)

@@ -8,6 +8,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const QRCode = require('qrcode');
+const RemoteVoice = require('./remote-voice');
 
 const ROOT = path.join(__dirname, '..');
 const STATIC = {
@@ -26,10 +27,35 @@ const readEntry = (entry) => (Array.isArray(entry[0])
   : fs.readFileSync(path.join(ROOT, entry[0])));
 
 const newToken = () => crypto.randomBytes(32).toString('base64url');
+const iconCache = new Map();
+function portableIcon(item) {
+  if (!item.iconFile) return item;
+  const { iconFile, ...rest } = item;
+  if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.svg$/.test(iconFile)) {
+    console.error('[remote:icon] Invalid icon path:', iconFile);
+    return rest;
+  }
+  if (!iconCache.has(iconFile)) {
+    try {
+      const svg = fs.readFileSync(path.join(ROOT, 'node_modules', 'devicon', 'icons', iconFile), 'utf8');
+      iconCache.set(iconFile, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+    } catch (error) {
+      console.error('[remote:icon]', error);
+      return rest;
+    }
+  }
+  return { ...rest, iconImage: iconCache.get(iconFile) };
+}
 
 class Remote {
-  constructor({ ptyHost, getWc, getSpeechHistory }) {
+  constructor({ ptyHost, getWc, getSpeechHistory, sleep, workspaces, startCast, transcribe, voiceConfig }) {
+    this.transcribe = transcribe; // (audio Float32 16 kHz, { model, language }, onProgress) => Promise<texte>
+    this.voiceConfig = voiceConfig || (() => ({}));
+    this.startCast = startCast; // diffusion d'un onglet navigateur (main/browser-cast.js)
+    this.guests = new Map(); // `${wcId}:${tabId}` -> id du webContents du webview
     this.ptyHost = ptyHost;
+    this.sleep = sleep; // () => void : met le PC en veille
+    this.workspaces = workspaces; // { list(), open(root), async close(root) }
     this.getWc = getWc; // wcId -> webContents | null
     this.getSpeechHistory = getSpeechHistory;
     this.server = null;
@@ -156,7 +182,9 @@ class Remote {
 
   // ---------- Robots publiés par les fenêtres ----------
   publish(wcId, robots) {
-    const list = (Array.isArray(robots) ? robots : []).filter((r) => r && (r.mode === 'read' || r.mode === 'control'));
+    const list = (Array.isArray(robots) ? robots : []).filter((r) => r && (r.mode === 'read' || r.mode === 'control')).map((r) => ({
+      ...r, tabs: (r.tabs || []).map(portableIcon), ...(r.models ? { models: r.models.map(portableIcon) } : {}),
+    }));
     if (list.length) this.robots.set(wcId, list); else this.robots.delete(wcId);
     this._revalidate();
     this._broadcastList();
@@ -198,6 +226,7 @@ class Remote {
     for (const ws of this.clients) {
       for (const id of [...ws.subs]) if (!this._sessionMode(id)) { ws.subs.delete(id); this._send(ws, { t: 'exit', id, revoked: true }); }
       if (ws.watch && !this._findTab(ws.watch.wcId, ws.watch.tabId)) this._unwatch(ws);
+      if (ws.cast && !this._findTab(ws.cast.wcId, ws.cast.tabId)) this._castStop(ws, 'closed');
     }
   }
   // Signale à chaque fenêtre lesquels de ses robots sont affichés sur un autre appareil
@@ -238,8 +267,20 @@ class Remote {
     if (!w) return;
     ws.watch = null;
     if (!this._watchers(w.wcId, w.tabId)) this._setWatch(w.wcId, w.tabId, false);
+    this._castStop(ws);
+  }
+  _castStop(ws, reason) {
+    const c = ws.cast;
+    if (!c) return;
+    ws.cast = null;
+    c.handle.stop(reason || 'stopped');
   }
   snapshot(wcId, tabId, snap) {
+    if (snap?.browser && 'guestId' in snap.browser) {
+      const { guestId, ...browser } = snap.browser;
+      if (guestId) this.guests.set(`${wcId}:${tabId}`, guestId); else this.guests.delete(`${wcId}:${tabId}`);
+      snap = { ...snap, browser };
+    }
     const ids = new Set();
     const walk = (o) => { if (!o || typeof o !== 'object') return; if (typeof o.sessionId === 'string') ids.add(o.sessionId); for (const v of Object.values(o)) if (typeof v === 'object') walk(v); };
     walk(snap);
@@ -281,6 +322,8 @@ class Remote {
     ws.on('close', () => {
       this.clients.delete(ws);
       this._unwatch(ws);
+      this._castStop(ws);
+      RemoteVoice.dispose(ws);
       if (ws.view) { ws.view = null; this._viewersChanged(); }
       for (const [k, c] of this.pending) if (c === ws) this.pending.delete(k);
     });
@@ -296,6 +339,11 @@ class Remote {
   }
 
   async _handle(ws, m) {
+    if (typeof m.t === 'string' && m.t.startsWith('stt')) {
+      if (!this.transcribe) return this._send(ws, { t: 'sttFinal', error: 'Reconnaissance vocale indisponible sur le PC' });
+      RemoteVoice.handle(ws, m, { transcribe: this.transcribe, config: this.voiceConfig, send: (w, msg) => this._send(w, msg) });
+      return;
+    }
     switch (m.t) {
       case 'list': this._send(ws, { t: 'robots', robots: this._list() }); break;
       case 'speechHistory': {
@@ -343,6 +391,55 @@ class Remote {
         break;
       }
       case 'unwatch': this._unwatch(ws); break;
+      // Onglet navigateur diffusé depuis le PC : la page tourne sur le PC (localhost compris)
+      case 'cast': {
+        this._castStop(ws);
+        const wcId = m.wcId | 0, tabId = String(m.tabId || '');
+        const found = this._findTab(wcId, tabId);
+        const guestId = this.guests.get(`${wcId}:${tabId}`);
+        const fail = (error) => this._send(ws, { t: 'castEnd', tabId, error });
+        if (!found || found.tab.kind !== 'browser') return fail('Onglet introuvable');
+        if (!this.startCast) return fail('Indisponible');
+        if (!guestId) return fail('Page pas encore chargée sur le PC');
+        const ctl = found.robot.mode === 'control';
+        try {
+          const entry = { wcId, tabId, ctl, handle: null };
+          entry.handle = this.startCast({ hostId: wcId, guestId, width: m.width, height: m.height, dpr: m.dpr, mobile: m.mobile !== false }, {
+            onFrame: (f) => { if (ws.cast === entry) this._send(ws, { t: 'castFrame', tabId, ...f }); },
+            onEnd: (reason) => { if (ws.cast === entry) { ws.cast = null; this._send(ws, { t: 'castEnd', tabId, reason }); } },
+          });
+          ws.cast = entry;
+          this._send(ws, { t: 'castStart', tabId, control: ctl });
+        } catch (e) { fail(String(e.message || e)); }
+        break;
+      }
+      case 'castAck': ws.cast?.handle.ack(); break;
+      case 'castInput': if (ws.cast?.ctl) ws.cast.handle.input(m.ev); break;
+      case 'castStop': this._castStop(ws); break;
+      // Réglages de l'ordinateur : réservés aux téléphones appairés via le relais (canal chiffré, approuvé sur le PC)
+      case 'sleep':
+      case 'workspaces':
+      case 'wsOpen':
+      case 'wsClose': {
+        const reply = (result) => this._send(ws, { t: 'actionResult', req: m.req, result });
+        if (!ws.virtual) return reply({ error: 'Disponible uniquement via le relais' });
+        try {
+          if (m.t === 'sleep') {
+            if (!this.sleep) throw new Error('Indisponible');
+            reply({ ok: true });
+            setTimeout(() => this.sleep(), 1500); // laisse partir la réponse avant la veille
+            break;
+          }
+          if (!this.workspaces) throw new Error('Indisponible');
+          const root = String(m.root || '');
+          if (m.t === 'wsOpen') this.workspaces.open(root);
+          else if (m.t === 'wsClose') await this.workspaces.close(root);
+          reply({ ok: true, list: this.workspaces.list() });
+        } catch (error) {
+          reply({ error: String(error.message || error) });
+        }
+        break;
+      }
       case 'view': { // robot actuellement affiché sur l'appareil (ou aucun)
         ws.view = m.key ? { wcId: m.wcId | 0, key: String(m.key).slice(0, 32) } : null;
         this._viewersChanged();
@@ -350,9 +447,17 @@ class Remote {
       }
       case 'action': {
         const wcId = m.wcId | 0, tabId = String(m.tabId || '');
-        const found = this._findTab(wcId, tabId);
+        // Actions sur le robot lui-même (pas sur un onglet) : création d'onglet, nom, apparence
+        const creating = ['tab:create', 'robot:rename', 'robot:looks', 'robot:look'].includes(m.action);
+        const found = creating
+          ? (this.robots.get(wcId) || []).find((r) => r.key === m.args?.robotKey)
+          : this._findTab(wcId, tabId);
         const reply = (result) => this._send(ws, { t: 'actionResult', req: m.req, result });
-        if (!found) return reply({ error: 'Onglet introuvable' });
+        if (!found) return reply({ error: creating ? 'Robot introuvable' : 'Onglet introuvable' });
+        const editing = ['tab:close', 'tab:rename', 'tab:icon', 'tab:move'].includes(m.action);
+        if ((creating || editing) && (creating ? found.mode : found.robot.mode) !== 'control') return reply({ error: 'Robot en lecture seule' });
+        // Déplacement : la zone cible doit être dans la même fenêtre et ouverte en contrôle
+        if (m.action === 'tab:move' && !(this.robots.get(wcId) || []).some((r) => r.key === m.args?.robotKey && r.mode === 'control')) return reply({ error: 'Zone introuvable ou en lecture seule' });
         // En lecture seule, la fenêtre n'accepte que les actions de consultation (navigation, aperçu)
         const wc = this.getWc(wcId);
         if (!wc || wc.isDestroyed()) return reply({ error: 'Fenêtre fermée' });

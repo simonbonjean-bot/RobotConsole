@@ -38,6 +38,9 @@ const PtyClient = require('../main/ptyclient');
 const sent = [];
 // Aucun shell ni hôte détaché n'est lancé par ce test d'intégration IPC.
 PtyClient.prototype.send = async function (message) { sent.push(message); };
+const hostSessions = [];
+PtyClient.prototype.sessions = async () => hostSessions;
+PtyClient.prototype.attach = async () => ({ found: true, alive: true, data: 'first line\r\n<b>retained output</b>\r\n' });
 const { request } = require('../bin/robot-say.js');
 const { pipeFor } = require('../main/speech');
 const voices = [];
@@ -55,14 +58,15 @@ require('../main/speech-voice').SpeechVoice.prototype.speak = async function (te
 };
 app.disableHardwareAcceleration();
 app.on('web-contents-created', (_event, contents) => {
-  contents.on('console-message', (_event, details) => {
-    if (details.level === 'error') console.error('[renderer]', details.message);
+  contents.on('console-message', (event) => {
+    if (event.level === 'error') console.error('[renderer]', event.message);
   });
 });
 require('../main');
 
 app.whenReady().then(async () => {
   let status = 0;
+  let browserServer;
   try {
     const win = BrowserWindow.getAllWindows()[0];
     assert.ok(win);
@@ -224,14 +228,14 @@ app.whenReady().then(async () => {
     assert.equal(await waitForSkillButtons(), true);
     assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('#set-robot-skill .skill-actions button')[1].disabled`), true, 'Workspace install is disabled when no workspace is open');
     const skillState = await win.webContents.executeJavaScript(`api.skillStatus()`);
-    assert.equal(skillState.user.length, 8, 'Settings checks all four skills for both assistant locations');
+    assert.equal(skillState.user.length, require('./install-robot-skill').SKILLS.length * 2, 'Settings checks all skills for both assistant locations');
     assert.ok(skillState.user.every((file) => file.path.startsWith(testHome)), 'The test never installs into the real home directory');
     await win.webContents.executeJavaScript(`document.querySelector('#set-robot-skill .skill-actions button').click(); void 0;`);
     assert.equal(await waitForSkillButtons(), true);
     const source = fs.readFileSync(path.join(__dirname, '..', 'skills', 'robot-say', 'SKILL.md'));
     const installedFiles = ['.claude', '.agents'].map((folder) => path.join(testHome, folder, 'skills', 'robot-say', 'SKILL.md'));
     for (const file of installedFiles) assert.ok(fs.readFileSync(file).equals(source));
-    for (const skill of ['robot-open', 'robot-services', 'robot-tests']) {
+    for (const skill of require('./install-robot-skill').SKILLS.filter((skill) => skill !== 'robot-say')) {
       const skillSource = fs.readFileSync(path.join(__dirname, '..', 'skills', skill, 'SKILL.md'));
       for (const folder of ['.claude', '.agents']) assert.ok(fs.readFileSync(path.join(testHome, folder, 'skills', skill, 'SKILL.md')).equals(skillSource));
     }
@@ -314,11 +318,53 @@ app.whenReady().then(async () => {
     assert.equal(opened.file, todo);
     await request(pipe, { action: 'open', session: created.id, file: todo });
     assert.equal(await win.webContents.executeJavaScript(`CAI.activeSpace.activeTab.id`), opened.id, 'Repeated opening reuses the editor tab');
+    const title = 'API <b>auth</b>';
+    assert.equal((await request(pipe, { action: 'rename-tab', session: created.id, title })).rid, 'robottwo');
+    const renamed = await win.webContents.executeJavaScript(`(async () => {
+      const terminal = CAI.spaces[1].tabs.find((tab) => tab.kind === 'terminal');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const saved = (await api.loadState()).spaces[1].tabs.find((tab) => tab.kind === 'terminal');
+      return { title: terminal.title, custom: terminal.customTitle, savedTitle: saved.title,
+        active: CAI.activeSpace.activeTab.id, label: terminal.titleEl.textContent };
+    })()`);
+    assert.deepEqual(renamed, { title, custom: true, savedTitle: title, active: opened.id, label: title },
+      'Rename updates and persists the moved originating terminal, not the active editor');
     await assert.rejects(request(pipe, { action: 'open', session: created.id, file: todo + '.missing' }), /ENOENT/);
+    browserServer = require('node:http').createServer((_req, res) => { res.end('<html><head><title>Local test</title></head><body>RobotConsole</body></html>'); });
+    await new Promise((resolve) => browserServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${browserServer.address().port}/`;
+    const browser = await request(pipe, { action: 'open-url', session: created.id, url });
+    assert.equal(await win.webContents.executeJavaScript(`CAI.activeSpace.rid`), 'robottwo');
+    assert.equal(await win.webContents.executeJavaScript(`CAI.activeSpace.activeTab.kind`), 'browser');
+    assert.equal((await request(pipe, { action: 'open-url', session: created.id, url })).tabId, browser.tabId, 'URL opening reuses its browser tab');
+    const project = process.env.ROBOTCONSOLE_USERDATA;
+    fs.mkdirSync(path.join(project, '.robot'));
+    fs.writeFileSync(path.join(project, '.robot', 'services.json'), JSON.stringify({ services: [{ id: 'api', name: 'API', command: 'must-not-run', autostart: true }] }));
+    hostSessions.push({ id: 'retained|api', scope: 'svc:' + require('../main/platform').pathKey(project), alive: true, started: 1 });
+    const logs = await request(pipe, { action: 'service-logs', session: created.id, cwd: project, service: 'api', open: true });
+    assert.equal(logs.text, 'first line\n<b>retained output</b>');
+    assert.equal(await win.webContents.executeJavaScript(`CAI.activeSpace.activeTab.kind`), 'service-logs');
+    assert.equal(await win.webContents.executeJavaScript(`CAI.activeSpace.activeTab.pane.querySelector('pre').textContent`), logs.text);
+    assert.equal(await win.webContents.executeJavaScript(`!!CAI.activeSpace.activeTab.pane.querySelector('pre b')`), false, 'Read-only logs render literal text');
+    const layoutFile = path.join(project, 'layout.json');
+    fs.writeFileSync(layoutFile, JSON.stringify({ activeTab: 0, tabs: [
+      { kind: 'editor', file: 'todo with spaces.md' }, { kind: 'browser', url },
+      { kind: 'services', root: '.' }, { kind: 'tests', root: '.' },
+    ] }));
+    const layout = await request(pipe, { action: 'task-layout', session: created.id, cwd: project, file: layoutFile });
+    assert.equal(layout.tabs[0].id, opened.id);
+    assert.equal(layout.tabs[1].id, browser.tabId);
+    const repeated = await request(pipe, { action: 'task-layout', session: created.id, cwd: project, file: layoutFile });
+    assert.deepEqual(repeated.tabs, layout.tabs, 'Layout application reuses its project panes');
+    await win.webContents.executeJavaScript(`new Promise((resolve) => setTimeout(resolve, 300))`);
+    assert.equal(sent.some((message) => message.t === 'create' && message.scope?.startsWith('svc:')), false, 'Reading logs and opening Services never autostarts configured commands');
+    assert.equal(await win.webContents.executeJavaScript(`CAI.spaces[1].tabs.find(tab => tab.kind === 'tests').t.watch`), false);
     console.log('Speech app: IPC, complete live history, individual deletion and confirmed clear passed.');
     console.log('Robot open: real IPC, moved terminal, focused editor tab and tab reuse passed.');
+    console.log('Robot rename: real IPC, originating terminal and saved custom title passed.');
+    console.log('Robot actions: browser reuse, literal read-only logs, safe layouts and no service autostart passed.');
     console.log('Skill settings: user/folder installs and protected custom copies passed.');
     console.log('Robot voice: consent, voice selection, missing voices and persistence passed.');
   } catch (error) { console.error(error); status = 1; }
-  finally { app.exit(status); }
+  finally { browserServer?.close(); app.exit(status); }
 });

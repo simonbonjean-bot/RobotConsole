@@ -3,6 +3,9 @@
   const DEFAULTS = {
     settingsVersion: 3,
     theme: 'minuit',
+    ...IconThemes.defaults,
+    ...SidebarThemes.defaults,
+    ...UiDensity.defaults,
     fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, monospace',
     fontSize: 13,
     lineHeight: 1.15,
@@ -13,9 +16,14 @@
     rightClick: 'menu',
     confirmMultilinePaste: true,
     promptSpellcheck: true,
+    promptFolded: false,
     robotAnimations: true,
     robotBubbles: true,
     robotVoice: false,
+    voiceMode: 'toggle', // toggle | hold | auto
+    voiceSayEnter: true,
+    voiceModel: 'base',
+    voiceLanguage: 'fr',
     showHidden: false,
     previewMaxKB: 1024,
     explorerChangesFirst: false,
@@ -75,13 +83,25 @@
       data.settingsVersion = 3;
       window.api.saveSettings(data);
     }
+    Object.assign(data, IconThemes.normalize(data));
+    Object.assign(data, SidebarThemes.normalize(data));
+    IconThemes.apply(data);
+    SidebarThemes.apply(data);
+    Object.assign(data, UiDensity.normalize(data));
+    UiDensity.apply(data);
     return data;
   }
 
   function set(patch) {
+    if (Object.keys(patch).some((key) => key in IconThemes.defaults)) patch = { ...patch, ...IconThemes.normalize({ ...data, ...patch }) };
+    if (Object.keys(patch).some((key) => key in SidebarThemes.defaults)) patch = { ...patch, ...SidebarThemes.normalize({ ...data, ...patch }) };
+    if (Object.keys(patch).some((key) => key in UiDensity.defaults)) patch = { ...patch, ...UiDensity.normalize({ ...data, ...patch }) };
     const changed = Object.keys(patch).filter((k) => data[k] !== patch[k]);
     if (!changed.length) return;
     Object.assign(data, patch);
+    if (changed.some((key) => key in IconThemes.defaults)) IconThemes.apply(data);
+    if (changed.some((key) => key in SidebarThemes.defaults)) SidebarThemes.apply(data);
+    if (changed.some((key) => key in UiDensity.defaults)) UiDensity.apply(data);
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => window.api.saveSettings(data), 250);
     for (const cb of listeners) cb(changed, data);
@@ -229,6 +249,124 @@
       grid.appendChild(card);
     }
     return grid;
+  }
+
+  function iconsSection() {
+    const sec = section('Icônes des onglets et des actions');
+    sec.id = 'set-icons';
+    sec.appendChild(el('p', 'set-help', '20 styles pour les boutons des onglets, des zones et de la sidebar. Les changements sont appliqués et enregistrés automatiquement.'));
+    const grid = el('div', 'icon-theme-grid');
+    for (const theme of IconThemes.list) {
+      const card = el('button', 'icon-theme-card');
+      card.type = 'button'; card.dataset.iconTheme = theme.id;
+      card.setAttribute('aria-pressed', String(data.iconTheme === theme.id));
+      IconThemes.paint(card, theme.id);
+      card.innerHTML = `<span class="icon-theme-samples">${['rename', 'model', 'folder', 'close'].map(UI.robotActionIcon).join('')}</span><span>${UI.esc(theme.name)}</span>`;
+      card.addEventListener('click', () => {
+        set({ iconTheme: theme.id });
+        grid.querySelectorAll('.icon-theme-card').forEach((button) => button.setAttribute('aria-pressed', String(button === card)));
+      });
+      grid.append(card);
+    }
+    const preview = el('div', 'icon-live-preview');
+    preview.setAttribute('aria-label', I18n.t('Aperçu des icônes et des effets'));
+    for (const [action, label] of [['rename', 'Renommer…'], ['model', 'Modèles'], ['sleep', 'Ranger l’espace'], ['mic', 'Parler au robot'], ['close', 'Fermer']]) {
+      const button = el('button', 'icon-live-button', UI.robotActionIcon(action));
+      button.type = 'button'; button.title = I18n.t(label); button.setAttribute('aria-label', I18n.t(label));
+      preview.append(button);
+    }
+    const controls = [
+      ['Icônes d’action', 'iconSize', range('iconSize', 8, 42, 1, (value) => `${value} px`)],
+      ['Icônes des onglets (barres)', 'tabIconSize', range('tabIconSize', 8, 42, 1, (value) => `${value} px`)],
+      ['Icônes des onglets (sidebar)', 'sidebarTabIconSize', range('sidebarTabIconSize', 8, 42, 1, (value) => `${value} px`)],
+      ['Effet au survol', 'iconHover', select('iconHover', IconThemes.hover)],
+      ['Effet au clic', 'iconClick', select('iconClick', IconThemes.click)],
+      ['Intensité des effets', 'iconIntensity', range('iconIntensity', 0, 100, 5, (value) => `${value} %`)],
+    ];
+    sec.append(grid, el('h4', '', 'Aperçu interactif'), preview, el('p', 'set-help', 'Survolez et cliquez sur ces boutons pour essayer les effets.'));
+    for (const [label, key, control] of controls) {
+      (control.matches('select') ? control : control.querySelector('input')).dataset.setting = key;
+      sec.append(row(label, control));
+    }
+    return sec;
+  }
+
+  function densitySection() {
+    const sec = section('Densité et apparence des boutons');
+    sec.id = 'set-density';
+    sec.appendChild(el('p', 'set-help', 'Rendez l’interface plus compacte et réglez finement les boutons : bordure, arrondi, marges, taille. Tout s’applique immédiatement.'));
+    const grid = el('div', 'density-presets');
+    const cards = [];
+    for (const preset of UiDensity.presets) {
+      const card = el('button', 'density-card');
+      card.type = 'button'; card.dataset.preset = preset.id;
+      const v = preset.values;
+      card.innerHTML = `<span class="dc-demo" style="--dc-gap:${Math.max(1, v.uiGap / 2)}px;--dc-h:${Math.round(8 + v.btnPadY * 1.6)}px;--dc-r:${Math.round(v.btnRadius / 2)}px"><i></i><i></i><i></i></span><b></b><small></small>`;
+      card.querySelector('b').textContent = I18n.t(preset.name);
+      card.querySelector('small').textContent = I18n.t(preset.hint);
+      card.addEventListener('click', () => { set({ ...preset.values }); syncControls(); });
+      cards.push(card); grid.appendChild(card);
+    }
+    const controls = [];
+    const add = (label, key, hint, fmt = (v) => `${v} px`) => {
+      const [min, max, step] = UiDensity.ranges[key];
+      const control = range(key, min, max, step, fmt);
+      controls.push([key, control]);
+      return row(label, control, hint);
+    };
+    const style = select('btnStyle', UiDensity.styles);
+    const live = el('div', 'density-live');
+    live.setAttribute('aria-label', I18n.t('Aperçu des boutons'));
+    for (const [text, cls] of [['Bouton', 'tb-btn'], ['Principal', 'tb-btn primary'], ['Option', 'tb-btn']]) live.appendChild(el('button', cls, text));
+    for (const glyph of ['✎', '🎙', '⤢', '✕']) live.appendChild(el('button', 'icon-btn', glyph));
+    live.appendChild(Object.assign(el('input', 'set-input'), { placeholder: I18n.t('Champ de saisie'), style: 'min-width:120px;width:140px' }));
+    function syncControls() {
+      cards.forEach((card) => card.setAttribute('aria-pressed', String(data.densityPreset === card.dataset.preset)));
+      for (const [key, control] of controls) {
+        const input = control.querySelector('input');
+        input.value = data[key];
+        input.dispatchEvent(new Event('input'));
+      }
+      style.value = data.btnStyle;
+    }
+    sec.append(grid, live,
+      row('Style des boutons', style, 'Plein, contour, doux, plat ou relief'),
+      add('Marge horizontale', 'btnPadX'), add('Marge verticale', 'btnPadY'),
+      add('Épaisseur de la bordure', 'btnBorder'), add('Arrondi des angles', 'btnRadius'),
+      add('Taille du texte des boutons', 'btnFont'), add('Espacement entre éléments', 'uiGap'),
+      add('Taille des boutons d’action', 'actionBox'), add('Taille des petits boutons', 'iconBox'),
+      add('Hauteur des onglets', 'tabH'), add('Hauteur de l’en-tête de zone', 'headH'),
+      add('Marge intérieure des panneaux', 'pad', 'Barre latérale, cartes et blocs'), add('Hauteur de la barre du haut', 'barH'));
+    const custom = el('p', 'set-help');
+    sec.appendChild(custom);
+    const refresh = () => { custom.textContent = data.densityPreset === 'custom' ? I18n.t('Réglages personnalisés.') : ''; cards.forEach((card) => card.setAttribute('aria-pressed', String(data.densityPreset === card.dataset.preset))); };
+    listeners.push((changed) => { if (sec.isConnected && changed.includes('densityPreset')) refresh(); });
+    refresh();
+    return sec;
+  }
+
+  function sidebarSection() {
+    const sec = section('Disposition des robots et des onglets');
+    sec.id = 'set-sidebar';
+    sec.append(row('Afficher la barre des robots en haut', toggle('topRobotBar')), el('p', 'set-help', '20 dispositions complètes : robots et onglets à gauche, fenêtres de travail à droite. Le choix réorganise les zones existantes de chaque écran et conserve leurs sessions.'));
+    const grid = el('div', 'sidebar-theme-grid');
+    for (const theme of SidebarThemes.list) {
+      const card = el('button', 'sidebar-theme-card');
+      card.type = 'button'; card.dataset.sidebarTheme = theme.id;
+      card.setAttribute('aria-pressed', String(data.sidebarTheme === theme.id));
+      card.innerHTML = `${SidebarThemes.preview(theme.id)}<strong>${UI.esc(theme.name)}</strong><small>${UI.esc(theme.hint)}</small>`;
+      card.addEventListener('click', () => {
+        const same = data.sidebarTheme === theme.id;
+        set({ sidebarTheme: theme.id });
+        if (same) window.CAI?.applyWorkspaceLayout();
+        grid.querySelectorAll('.sidebar-theme-card').forEach((button) => button.setAttribute('aria-pressed', String(button === card)));
+      });
+      grid.append(card);
+    }
+    const show = el('button', 'tb-btn', 'Voir la disposition dans le workspace');
+    show.addEventListener('click', closePanel);
+    sec.append(show, grid);
+    return sec;
   }
 
   // Style de la barre des robots : cartes avec une petite maquette de chaque style
@@ -456,7 +594,8 @@
   function robotSkillSection() {
     const sec = section('Skills RobotConsole');
     sec.id = 'set-robot-skill';
-    sec.appendChild(el('p', 'set-help', 'Installe robot-say, robot-open, robot-services et robot-tests pour Claude Code, Codex et Copilot : messages, ouverture de fichiers et configuration du projet.'));
+    sec.appendChild(el('p', 'set-help', 'Installe les skills RobotConsole pour Claude Code, Codex et Copilot : messages, fichiers, navigateur, onglets, services, tests, préparation du workspace et diagnostic.'));
+    sec.appendChild(el('p', 'set-help', 'robot-say · robot-open · robot-rename-tab · robot-services · robot-tests · robot-open-url · robot-run-tests · robot-service-logs · robot-workspace-setup · robot-task-layout · robot-diagnose'));
     const actions = el('div', 'skill-actions');
     const user = el('button', 'tb-btn primary', 'Installer pour tous mes projets');
     const workspace = el('button', 'tb-btn', 'Installer dans ce workspace');
@@ -513,7 +652,7 @@
     refresh().catch((error) => {
       status.textContent = I18n.t("Impossible de vérifier les skills : {0}", error.message);
     }).finally(() => { busy = false; enable(); });
-    sec.appendChild(el('p', 'set-help', 'Les skills sont des instructions. Les commandes robot-say et robot-open sont disponibles dans les nouveaux terminaux RobotConsole ; robot-open nécessite un terminal intégré.'));
+    sec.appendChild(el('p', 'set-help', 'Les skills sont des instructions. Les commandes RobotConsole sont disponibles dans les nouveaux terminaux intégrés. Lire les logs et préparer une disposition ne démarre aucun service ni test.'));
     return sec;
   }
 
@@ -652,6 +791,9 @@
       ['templates', 'Modèles', [10], '🧩'],
       ['shortcuts', 'Raccourcis clavier', [11], '⌨️'],
       ['prompt-ai', 'IA des prompts', [12], '✨'],
+      ['icons', 'Icônes', [13], '◈'],
+      ['sidebar', 'Sidebar', [14], '▥'],
+      ['density', 'Densité et boutons', [15], '▭'],
     ];
     const tabButtons = [];
     selectPanel = (id, focus = false) => {
@@ -732,6 +874,10 @@
           row('Animations', toggle('robotAnimations'), 'Clignement, bouche qui parle, antenne'),
           row('Bulles de dialogue', toggle('robotBubbles')),
           row('Voix de synthèse', toggle('robotVoice'), 'Active la voix uniquement pour les robots autorisés dans leur menu → Voix'),
+          row('Parler au robot : mode', select('voiceMode', [['toggle', 'Clic pour démarrer / arrêter'], ['hold', 'Maintenir pour parler (push-to-talk)'], ['auto', 'Écoute automatique (s’arrête au silence)']]), 'Bouton 🎙 de l’éditeur de prompt et raccourci clavier'),
+          row('Dire « envoie » pour valider', toggle('voiceSayEnter'), 'Terminer la phrase par « envoie » ou « valide » envoie le texte au terminal'),
+          row('Langue parlée', select('voiceLanguage', [['fr', 'Français'], ['en', 'English'], ['es', 'Español'], ['de', 'Deutsch'], ['it', 'Italiano'], ['pt', 'Português'], ['nl', 'Nederlands'], ['auto', 'Détection automatique']])),
+          row('Précision de l’écoute', select('voiceModel', [['tiny', 'Rapide (~40 Mo)'], ['base', 'Équilibrée (~80 Mo)'], ['small', 'Précise (~250 Mo)']]), 'La dictée en direct (français, anglais, allemand, espagnol) utilise sherpa-onnx en local : texte mot à mot, gratuit et hors-ligne, modèle de ~57 Mo téléchargé une seule fois. Ce réglage ne concerne que Whisper, utilisé pour les autres langues et la voix à distance.'),
           toolAnimBlock(),
           row('Corps du robot dans la zone', toggle('robotBodyInZone'), "Le robot de l'en-tête dépasse un peu sur l'onglet courant"),
           row('Volume des sons', range('robotVolume', 0, 100, 5, (v) => `${v} %`), 'Son joué quand un robot a fini (clic droit sur un robot → 🔔)'),
@@ -758,6 +904,9 @@
       body.appendChild(tm);
       body.appendChild(shortcutsSection());
       body.appendChild(promptAssistantSection());
+      body.appendChild(iconsSection());
+      body.appendChild(sidebarSection());
+      body.appendChild(densitySection());
       const sections = [...body.children];
       body.replaceChildren();
       categories.forEach(([id, , indexes]) => {

@@ -256,16 +256,72 @@
   let dragMode = 'space'; // 'space' : déplacer un espace · 'tab' : déplacer un onglet
   let zone = null; // { targetId, side }
   let layer = null, preview = null, compass = null, edges = null;
+  // Onglet vers une nouvelle zone : robot tiré au hasard en boucle, le dernier affiché est retenu
+  let botSeed = null, botTimer = null, botKind = null;
+  function shuffleBot() {
+    const slot = preview?.querySelector('.dp-bot');
+    if (!slot) return;
+    botSeed = Robot.randomSeed();
+    const bot = Robot.generate(botSeed, { context: { tabKind: botKind } });
+    slot.innerHTML = `<div class="robot">${bot.svg}</div>`;
+    slot.style.setProperty('--c', Themes.spaceAccent(bot));
+    slot.classList.remove('pop'); void slot.offsetWidth; slot.classList.add('pop');
+  }
+  function setBotShuffling(on) {
+    const slot = preview?.querySelector('.dp-bot');
+    if (!slot) return;
+    slot.classList.toggle('hidden', !on);
+    if (on && !botTimer) { shuffleBot(); botTimer = setInterval(shuffleBot, 380); }
+    if (on) delete slot.dataset.target;
+    if (!on && botTimer) { clearInterval(botTimer); botTimer = null; }
+  }
+  // Onglet lâché au centre : on montre le robot de l'espace qui l'accueillera
+  function showTargetBot(space) {
+    const slot = preview?.querySelector('.dp-bot');
+    if (!slot || !space) return;
+    slot.classList.remove('hidden');
+    if (slot.dataset.target === space.id) return;
+    slot.dataset.target = space.id;
+    slot.innerHTML = `<div class="robot">${space.bot.svg}</div>`;
+    slot.style.setProperty('--c', Themes.spaceAccent(space.bot));
+  }
+  // Décale le contenu de l'aperçu pour qu'il ne passe pas sous la boussole des positions
+  function avoidCompass(x, y, w, hh) {
+    const inner = preview.querySelector('.dp-inner');
+    if (!inner) return;
+    let dy = 0;
+    if (!compass.classList.contains('hidden')) {
+      const cx = parseFloat(compass.style.left), cy = parseFloat(compass.style.top), half = 66 + 10;
+      const iw = inner.offsetWidth, ih = inner.offsetHeight;
+      const px = x + w / 2, py = y + hh / 2;
+      if (Math.abs(px - cx) < half + iw / 2 && Math.abs(py - cy) < half + ih / 2) {
+        const above = cy - half - ih / 2, below = cy + half + ih / 2;
+        const target = above - ih / 2 >= y + 6 ? above : below + ih / 2 <= y + hh - 6 ? below : (cy - y > y + hh - cy ? above : below);
+        dy = target - py;
+      }
+    }
+    inner.style.transform = dy ? `translateY(${dy}px)` : '';
+  }
+
+  // En mode onglet, une barre d'onglets sous la couche d'ancrage reste prioritaire
+  function overTabBar(e) {
+    if (dragMode !== 'tab' || !hooks.tabBarOver?.(e)) { hooks.leaveTabBar?.(); return false; }
+    clearZone();
+    return true;
+  }
+  function dropOnTabBar(e) { return dragMode === 'tab' && !!hooks.tabBarDrop?.(e); }
 
   function beginDrag(id, opts = {}) {
     dragId = id;
     dragMode = opts.mode || 'space';
     zone = null;
+    botSeed = null;
+    botKind = opts.tabKind || null;
     const s = hooks.getSpace(id);
     layer = h('div', 'dock-layer' + (dragMode === 'tab' ? ' tab-mode' : ''));
     preview = h('div', 'dock-preview hidden');
     preview.innerHTML = dragMode === 'tab'
-      ? `<div class="dp-inner"><div class="dp-tab">${opts.icon || ''}<span>${UI.esc(opts.label || 'Onglet')}</span></div><span class="dp-label"></span></div>`
+      ? `<div class="dp-inner"><div class="dp-bot hidden"></div><div class="dp-tab">${opts.icon || ''}<span>${UI.esc(opts.label || 'Onglet')}</span></div><span class="dp-label"></span></div>`
       : `<div class="dp-inner"><div class="robot">${s.bot.svg}</div><span class="dp-label"></span></div>`;
     preview.style.setProperty('--c', Themes.spaceAccent(s.bot));
     compass = h('div', 'dock-compass hidden');
@@ -273,14 +329,14 @@
       const b = h('div', `dc-btn dc-${side}`, `<i></i>`);
       b.dataset.side = side;
       b.title = side === 'center' ? 'Échanger' : 'Ancrer ici';
-      b.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); setZone(compass.dataset.target, side); });
-      b.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); drop(); });
+      b.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); if (overTabBar(e)) return; setZone(compass.dataset.target, side); });
+      b.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); if (dropOnTabBar(e)) return; drop(); });
       compass.appendChild(b);
     }
     edges = ['left', 'right', 'top', 'bottom'].map((side) => {
       const e = h('div', `dock-edge de-${side}`, '<i></i>');
-      e.addEventListener('dragover', (ev) => { ev.preventDefault(); ev.stopPropagation(); setZone(null, side); });
-      e.addEventListener('drop', (ev) => { ev.preventDefault(); ev.stopPropagation(); drop(); });
+      e.addEventListener('dragover', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (overTabBar(ev)) return; setZone(null, side); });
+      e.addEventListener('drop', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (dropOnTabBar(ev)) return; drop(); });
       return e;
     });
     layer.append(preview, compass, ...edges);
@@ -289,6 +345,7 @@
   }
 
   function endDrag() {
+    if (botTimer) { clearInterval(botTimer); botTimer = null; }
     layer?.remove();
     layer = preview = compass = edges = null;
     dragId = null;
@@ -324,9 +381,15 @@
     if (!side || (self && dragMode === 'space') || (self && side === 'center')) {
       zone = null;
       preview.classList.add('hidden');
+      setBotShuffling(false);
       return;
     }
     zone = { targetId, side };
+    if (dragMode === 'tab') {
+      const slot = preview.querySelector('.dp-bot');
+      if (side === 'center') { setBotShuffling(false); showTargetBot(hooks.getSpace(targetId)); }
+      else { if (slot) delete slot.dataset.target; setBotShuffling(true); }
+    }
     const hr = host.getBoundingClientRect();
     const r = targetId ? hooks.getSpace(targetId).el.getBoundingClientRect() : hr;
     let x = r.left - hr.left, y = r.top - hr.top, w = r.width, hh = r.height;
@@ -342,15 +405,16 @@
       ? (side === 'center' ? `Dans ${tname}` : targetId ? `Nouvel espace ${labels[side]} de ${tname}` : `Nouvel espace tout ${labels[side]}`)
       : side === 'center' ? `Échanger avec ${tname}` : targetId ? `${labels[side]} de ${tname}` : `Tout ${labels[side]} de la fenêtre`;
     preview.classList.remove('hidden');
+    avoidCompass(x, y, w, hh);
     compass.querySelectorAll('.dc-btn').forEach((b) => b.classList.toggle('hot', !!targetId && b.dataset.side === side && compass.dataset.target === targetId));
     edges.forEach((e) => e.classList.toggle('hot', !targetId && e.classList.contains(`de-${side}`)));
   }
 
   function drop() {
     if (!dragId || !zone) { hooks.onDrop?.(null); endDrag(); return; }
-    const id = dragId, z = zone, mode = dragMode;
+    const id = dragId, z = zone, mode = dragMode, seed = botSeed;
     endDrag();
-    hooks.onDrop?.({ id, mode, ...z });
+    hooks.onDrop?.({ id, mode, ...z, ...(mode === 'tab' && z.side !== 'center' && seed != null ? { seed } : {}) });
   }
 
   function clearZone() {
@@ -358,6 +422,7 @@
     zone = null;
     preview.classList.add('hidden');
     compass?.classList.add('hidden');
+    setBotShuffling(false);
   }
 
   window.Layout = {

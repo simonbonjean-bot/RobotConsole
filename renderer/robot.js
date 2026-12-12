@@ -134,7 +134,7 @@
     if (opts.traits?.name === '') t.name = base.name;
     const toolIt = window.ToolIcons?.get(t.tool === 'auto' ? AUTO_TOOL[opts.context?.tabKind] : t.tool);
     const tool = toolIt ? toolIt.id : 'none';
-    const uid = 'rb' + hashStr(JSON.stringify(t) + (opts.legs ? 'L' : '') + tool);
+    const uid = 'rb' + hashStr(JSON.stringify(t) + (opts.legs ? 'L' : '') + (opts.mic ? 'M' : '') + tool);
 
     // --- Couleurs selon la finition ---
     let L = { main: 58, dark: 32, light: 78 }, S = t.sat;
@@ -472,6 +472,7 @@
     // --- Accessoire ---
     const acc = accessory(t.accessory, { top, halfW, L1, R1, ey, gap, main2, dark2, light2, stroke, glow });
     if (acc) parts.push(W('accessory', acc));
+    if (opts.mic) parts.push(micGear({ halfW, glow, headset: t.accessory === 'headset' }));
     if (t.wear === 'patched') parts.push(W('wear', `<g transform="rotate(-30 ${50 + halfW * 0.55} ${top + 9})"><rect x="${50 + halfW * 0.55 - 8}" y="${top + 6.5}" width="16" height="5" rx="2" fill="#f1d9a6" stroke="#b08a4a" stroke-width="1"/><rect x="${50 + halfW * 0.55 - 2.5}" y="${top + 1}" width="5" height="16" rx="2" fill="#f1d9a6" stroke="#b08a4a" stroke-width="1"/></g>`));
     if (t.wear === 'stickers') parts.push(W('wear', `<circle cx="${50 + halfW - 7}" cy="70" r="3.6" fill="#6fd3ff" stroke="#fff" stroke-width="1.3"/><path d="M${50 - halfW + 8} ${top + 4} l1.8 3.6 l4 .6 l-2.9 2.8 l.7 4 l-3.6 -1.9 l-3.6 1.9 l.7 -4 l-2.9 -2.8 l4 -.6 z" fill="#ffd34d" stroke="#fff" stroke-width="1.1" stroke-linejoin="round"/>`));
 
@@ -489,6 +490,17 @@
 
     const svg = `<svg viewBox="0 0 ${tool === 'none' ? 100 : 180} ${viewH}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${W('finish', parts.join(''))}</svg>`;
     return { svg, name: t.name, hue: t.hue, accentHue: t.accentHue, main, glow, dark, blinkDelay: t.blinkDelay.toFixed ? t.blinkDelay.toFixed(2) : t.blinkDelay, traits: t, base, tool };
+  }
+
+  // Micro actif : oreillettes, perche avec capsule près de la bouche, LED et ondes sonores (animées par .listening)
+  function micGear({ halfW, glow, headset }) {
+    const lx = 50 - halfW, rx = 50 + halfW;
+    const cups = headset ? '' : `<rect x="${lx - 5}" y="48" width="7" height="13" rx="3" fill="#2a2f3a"/><rect x="${rx - 2}" y="48" width="7" height="13" rx="3" fill="#2a2f3a"/>`;
+    const wave = (x, dx, k, cls) => `<path class="mic-wave ${cls}" d="M${x} ${46 - k} Q${x + dx} 54 ${x} ${62 + k}"/>`;
+    return `<g class="mic-gear">${cups}<circle class="mic-led" cx="${lx - 1.5}" cy="54.5" r="1.7" fill="${glow}"/><circle class="mic-led" cx="${rx + 1.5}" cy="54.5" r="1.7" fill="${glow}"/>` +
+      `<path d="M${lx - 1} 61 Q${lx + 3} 74 41 70" fill="none" stroke="#2a2f3a" stroke-width="2" stroke-linecap="round"/>` +
+      `<rect class="mic-cap" x="37.5" y="66.5" width="7" height="7" rx="3.5" fill="#2a2f3a" stroke="${glow}" stroke-width="1.2"/>` +
+      `<g class="mic-waves" fill="none" stroke="${glow}" stroke-width="1.8" stroke-linecap="round">${wave(lx - 9, -4, 0, 'w1')}${wave(lx - 14, -6, 5, 'w2')}${wave(rx + 9, 4, 0, 'w1')}${wave(rx + 14, 6, 5, 'w2')}</g></g>`;
   }
 
   function accessory(kind, c) {

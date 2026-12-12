@@ -14,6 +14,58 @@ const { pipeFor } = require('../main/speech');
 const PtyClient = require('../main/ptyclient');
 const { voiceCommand } = require('../main/speech-voice');
 
+test('activity notices ignore short output and throttle each robot independently', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  const from = source.indexOf('  const MIN_ACTIVITY_MS =');
+  const to = source.indexOf('  const playSound =', from);
+  assert.ok(from >= 0 && to > from);
+  let now = 1000;
+  const timers = new Map(), sounds = [], messages = [], waves = [];
+  let timerId = 0;
+  const space = { sound: { id: 'bell', delay: 5 }, screenId: 'screen' };
+  const other = { sound: { id: 'chime', delay: 5 }, screenId: 'screen' };
+  const context = {
+    Date: { now: () => now }, spaces: [space, other], activeScreenId: 'screen',
+    setTimeout: (callback, delay) => { timers.set(++timerId, { callback, delay }); return timerId; },
+    clearTimeout: (id) => timers.delete(id),
+    playSound: (id) => sounds.push(id), wave: (robot) => waves.push(robot),
+    say: (robot, text) => messages.push({ robot, text }),
+  };
+  vm.runInNewContext(source.slice(from, to), context);
+  const output = (robot, duration) => {
+    context.trackActivity(robot);
+    now += duration;
+    context.trackActivity(robot);
+    const timer = timers.get(robot.quietTimer);
+    assert.equal(timer.delay, 5000, 'configured silence delay remains respected');
+    timers.delete(robot.quietTimer);
+    now += timer.delay;
+    timer.callback();
+  };
+  output(space, 1500);
+  assert.equal(messages.length, 0, 'brief output does not announce completion');
+  output(space, 4000);
+  assert.equal(messages.length, 1, 'sustained activity followed by silence announces once');
+  const firstNotice = space.lastActivityNotice;
+  output(space, 4000);
+  assert.equal(messages.length, 1, 'another output burst does not repeat the announcement');
+  assert.equal(space.lastActivityNotice, firstNotice, 'suppressed bursts do not extend the cooldown');
+  assert.equal(sounds.length, 1, 'sound is also deduplicated');
+  assert.equal(waves.length, 1, 'robot does not repeatedly wave');
+  output(other, 4000);
+  assert.equal(messages.length, 2, 'another robot can still announce its own activity');
+  now = firstNotice + 60000;
+  output(space, 4000);
+  assert.equal(messages.length, 3, 'new activity can announce after the cooldown');
+  space.lastInput = now;
+  context.trackActivity(space);
+  assert.equal(timers.size, 0, 'typing echo does not arm a completion notice');
+  space.sound = null;
+  now += 1000;
+  context.trackActivity(space);
+  assert.equal(timers.size, 0, 'disabled sound keeps completion notices disabled');
+});
+
 test('POSIX paths preserve case, filesystem roots and directory boundaries', () => {
   for (const os of ['linux', 'darwin']) {
     const p = createPlatform(os);
@@ -87,11 +139,11 @@ test('workspace menu adds open workspaces without removing existing actions and 
   const to = source.indexOf('  async function pickWorkspace(', from);
   assert.ok(from >= 0 && to > from);
   const focused = [], errors = [];
-  let items, failList = false, failFocus = false;
+  let items, anchor, failList = false, failFocus = false;
   const sandbox = {
     ctx: { ws: { name: 'Current', root: 'current' }, recent: [{ name: 'Recent', root: 'recent' }] },
     Platform: createPlatform('win32'), I18n: { t: (template, value) => template.replace('{0}', value) },
-    UI: { menu(value) { items = value; }, toast(message) { errors.push(message); } },
+    UI: { menu(value, target) { items = value; anchor = target; }, toast(message) { errors.push(message); } },
     wsBadge: {}, renameWorkspace() {}, workspaceStudio() {}, rerollWorkspace() {}, pickWorkspace() {},
     api: {
       async listOpenWorkspaces() {
@@ -107,6 +159,10 @@ test('workspace menu adds open workspaces without removing existing actions and 
   };
   vm.runInNewContext(source.slice(from, to), sandbox);
   await sandbox.workspaceMenu();
+  assert.equal(anchor, sandbox.wsBadge);
+  const sidebarCard = { getBoundingClientRect() {} };
+  await sandbox.workspaceMenu(sidebarCard);
+  assert.equal(anchor, sidebarCard, 'Sidebar workspace menu stays attached to its card');
   assert.equal(items[0].title, 'Workspaces ouverts');
   assert.equal(items.find((item) => item.label === 'Current').checked, true);
   assert.equal(items.find((item) => item.label === 'Current').disabled, true);
@@ -123,6 +179,11 @@ test('workspace menu adds open workspaces without removing existing actions and 
   await sandbox.workspaceMenu();
   assert.equal(errors.at(-1), 'List failed');
   assert.ok(items.some((item) => item.label === 'Ouvrir un autre workspace…'), 'Existing menu remains usable if listing fails');
+  const errorCount = errors.length;
+  await sandbox.workspaceMenu(sidebarCard, true);
+  assert.equal(errors.length, errorCount, 'Current workspace actions do not request the workspace list');
+  assert.ok(!items.some((item) => item.title === 'Workspaces ouverts' || item.label === 'Workspaces récents' || item.label?.startsWith('<Other>')), 'Other workspaces stay out of the sidebar action menu');
+  assert.ok(items.some((item) => item.label === 'Renommer le workspace…'), 'Current workspace actions remain available');
 });
 
 test('templates resolve real POSIX workspace paths rather than creating backslash filenames', () => {

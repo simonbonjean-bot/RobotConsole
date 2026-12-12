@@ -245,25 +245,68 @@ The installer also installs these project-aware skills for Claude Code, Codex an
 | Skill | Purpose |
 | --- | --- |
 | `robot-open` | Open a saved file in a RobotConsole editor tab, or activate its existing tab. |
+| `robot-rename-tab` | Rename the originating integrated terminal tab and save its custom title. |
 | `robot-services` | Inspect the project and create or merge `.robot/services.json` using its real development commands. |
 | `robot-tests` | Inspect test runners and create or merge `.robot/tests.json` with the project's actual suites. |
+| `robot-open-url` | Open a verified site or local app URL in a RobotConsole browser tab. |
+| `robot-run-tests` | Run the project's relevant existing tests and summarize failures. |
+| `robot-service-logs` | Read retained service output, optionally in a dedicated read-only tab. |
+| `robot-workspace-setup` | Prepare `.robot` configuration and reusable development tab models. |
+| `robot-task-layout` | Add/reveal the task's relevant tabs without closing existing tabs or running project commands. |
+| `robot-diagnose` | Investigate startup failures using configuration, tools, ports and service logs. |
 
 For example, ask your assistant: **« Crée un fichier todo.md et ouvre-le »**, **« Configure services.json pour ce projet »**, or **« Configure tests.json pour ce projet »**. Configuration skills preserve existing customizations and do not start services or tests automatically.
 
-The `robot-open` command is available on PATH in integrated terminals and requires an inherited terminal session and a running RobotConsole. Relative paths use the terminal's current directory; it follows the terminal's robot even after moving the tab. It opens files in RobotConsole, not the operating system's default application:
+The `robot-open` and `robot-rename-tab` commands are available on PATH in integrated terminals and require an inherited terminal session and a running RobotConsole. Relative file paths use the terminal's current directory; commands follow the terminal's robot even after moving the tab. Files open in RobotConsole, not the operating system's default application:
 
 ```powershell
 robot-open "todo.md"
 robot-open "D:\Projects\my-app\.robot\tests.json"
+robot-rename-tab "API - authentification"
 ```
 
-The file must already exist. Restart RobotConsole after updating the app, and restart your assistant after installing the new skills. Shared sources live in `skills\<skill-name>\SKILL.md`; user-wide installation writes each skill under `%USERPROFILE%\.claude\skills` and `%USERPROFILE%\.agents\skills`.
+The file must already exist. Renaming targets the originating terminal even if another tab is selected, and sets a persistent custom title; it does not rename the robot or the application window. Restart RobotConsole after updating the app, and restart your assistant after installing the new skills. Shared sources live in `skills\<skill-name>\SKILL.md`; user-wide installation writes each skill under `%USERPROFILE%\.claude\skills` and `%USERPROFILE%\.agents\skills`.
+
+#### Browser, service logs and task layouts
+
+These additional local commands require the same integrated terminal identity and follow the originating terminal even after moving it:
+
+```powershell
+robot-open-url "http://localhost:5173"
+robot-service-logs --list
+robot-service-logs "api" --lines 200 --open
+robot-task-layout ".robot\task-layout.json"
+```
+
+`robot-open-url` accepts absolute HTTP/HTTPS URLs without embedded credentials, opens the app's browser tab, and reuses an existing matching tab in the originating robot. It does not start the server or prove that the page loaded.
+
+`robot-service-logs` reads `.robot\services.json` and the project's retained service terminal sessions. It returns JSON with state, text and a `truncated` flag; `--lines` defaults to 200 and accepts 1–2000. `--list` lists IDs and state without attaching to a session. `--open` also shows the snapshot in a **read-only Logs tab**, with a Reload button. The command never starts/restarts a service or resizes/writes to its terminal, including services with autostart enabled. Missing retained logs are reported as an error. Use `--root "D:\Projects\my-app"` if your terminal is in a package subdirectory.
+
+`robot-task-layout` reads a JSON file such as:
+
+```json
+{
+  "name": "API investigation",
+  "activeTab": 1,
+  "tabs": [
+    { "kind": "terminal", "cwd": "." },
+    { "kind": "editor", "file": "src/api.ts" },
+    { "kind": "browser", "url": "http://localhost:5173" },
+    { "kind": "services", "root": "." },
+    { "kind": "tests", "root": "." }
+  ]
+}
+```
+
+Use real project paths and URLs. Layouts contain 1–32 tabs; `activeTab` is a zero-based index. Supported kinds are terminal, editor, browser, explorer, services and tests, with optional custom `title`. Paths inside the file resolve from the project directory (`--root` when supplied); the layout file argument itself resolves from the terminal's current directory.
+
+The command validates every tab before applying, reuses matching tabs and never closes/reorders existing tabs or changes screen geometry. New terminals open shells without initialization commands; Services panes suppress autostart, and new Tests panes have watch mode off. Existing user-configured panes retain their settings. For screen/zone templates, use RobotConsole's existing model interface. `robot-run-tests`, `robot-workspace-setup` and `robot-diagnose` are assistant instructions using the project's existing scripts and files, not additional command executables.
 
 **Installing the skill and installing the command are separate steps.** The skill installer copies instructions; it does not install Node.js, the assistant CLI, or the global `robot-say` command. An integrated RobotConsole terminal already supplies the command, while external terminals need `npm link` or the script's absolute path.
 
 #### Install for your user or a project
 
-**From the interface (no terminal command needed):** open **Settings → RobotConsole skills** (**Paramètres → Skills RobotConsole** in French). Click **Install for all my projects** for a user installation, **Install in this workspace** for the open workspace, or **Choose a folder…** to select another project. The section shows the user / workspace installation status and asks before replacing different, potentially customized copies. Each button installs all four skills for Claude Code and shared Codex / Copilot together. Restart the assistant afterwards.
+**From the interface (no terminal command needed):** open **Settings → RobotConsole skills** (**Paramètres → Skills RobotConsole** in French). Click **Install for all my projects** for a user installation, **Install in this workspace** for the open workspace, or **Choose a folder…** to select another project. The section shows the user / workspace installation status and asks before replacing different, potentially customized copies. Each button installs all eleven skills for Claude Code and shared Codex / Copilot together. Restart the assistant afterwards.
 
 Run the installer from the RobotConsole checkout. The recommended user installation makes the skill available across your projects:
 
@@ -271,10 +314,10 @@ Run the installer from the RobotConsole checkout. The recommended user installat
 npm run install:robot-skill -- --user
 ```
 
-To add only the three new skills while keeping a customized `robot-say` copy:
+To add only the new skills while keeping a customized `robot-say` copy:
 
 ```powershell
-npm run install:robot-skill -- --user --skill robot-open --skill robot-services --skill robot-tests
+npm run install:robot-skill -- --user --skill robot-open-url --skill robot-run-tests --skill robot-service-logs --skill robot-workspace-setup --skill robot-task-layout --skill robot-diagnose
 ```
 
 For this checkout only, or for another project:

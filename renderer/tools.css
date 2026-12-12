@@ -71,7 +71,7 @@ body.resizing-x .xterm, body.resizing-y .xterm, body.resizing-x iframe { pointer
   animation: dock-stripes 1.2s linear infinite;
 }
 @keyframes dock-stripes { to { background-position: 40px 0; } }
-.dp-inner { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 16px; border-radius: 12px; background: color-mix(in srgb, var(--bg) 75%, transparent); }
+.dp-inner { position: relative; transition: transform .14s cubic-bezier(.2,.8,.2,1); display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 16px; border-radius: 12px; background: color-mix(in srgb, var(--bg) 75%, transparent); }
 .dp-inner .robot { width: 46px; height: 46px; }
 .dp-inner .robot svg { animation: bob .35s ease-in-out infinite alternate; }
 .dp-label { font-weight: 600; font-size: 12.5px; color: var(--text); white-space: nowrap; }

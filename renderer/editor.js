@@ -534,6 +534,7 @@
         ];
       },
       focus() { ed.focus(); },
+      insertText(text) { ed.focus(); ed.trigger('voice', 'type', { text }); return true; },
       layout() { ed.layout(); },
       dispose() {
         sub.dispose();
@@ -723,6 +724,7 @@
     },
     activate(tab) { tab.ctl?.layout(); const p = tab.pane.querySelector('.ed-path'); if (p && document.activeElement !== p) p.scrollLeft = p.scrollWidth; },
     focus(tab) { tab.ctl?.focus(); },
+    insertText(tab, text) { return !!tab.ctl?.insertText?.(text); },
     resize(tab) { tab.ctl?.layout(); },
     reveal(tab, line) { tab.ctl?.reveal(line); },
     async canClose(tab) {

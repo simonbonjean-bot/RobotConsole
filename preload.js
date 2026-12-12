@@ -10,9 +10,21 @@ contextBridge.exposeInMainWorld('api', {
   speechDelete: (rid, id = null) => ipcRenderer.invoke('speech:delete', rid, id),
   speechVoice: (text, volume, rid) => ipcRenderer.invoke('speech:voice', text, volume, rid),
   speechVoices: () => ipcRenderer.invoke('speech:voices'),
-  speechResult: (id, error) => ipcRenderer.send('speech:result', id, error),
+  sttTranscribe: (audio, options) => ipcRenderer.invoke('stt:transcribe', audio, options),
+  sttStreamSupports: (language) => ipcRenderer.invoke('stt:stream-supports', language),
+  sttStreamOpen: (language) => ipcRenderer.invoke('stt:stream-open', language),
+  sttStreamChunk: (sid, audio) => ipcRenderer.send('stt:stream-chunk', sid, audio),
+  sttStreamClose: (sid) => ipcRenderer.invoke('stt:stream-close', sid),
+  onSttPartial: (cb) => { const l = (_e, text) => cb(text); ipcRenderer.on('stt:partial', l); return () => ipcRenderer.removeListener('stt:partial', l); },
+  sttConfig: (config) => ipcRenderer.send('stt:config', config),
+  sttPreload: (model) => ipcRenderer.invoke('stt:preload', model),
+  onSttProgress: (cb) => { const l = (_e, loaded, total) => cb(loaded, total); ipcRenderer.on('stt:progress', l); return () => ipcRenderer.removeListener('stt:progress', l); },
+  speechResult: (id, error, result) => ipcRenderer.send('speech:result', id, error, result),
   onSpeech: on('speech:say'),
   onRobotOpenFile: on('robot:openFile'),
+  onRobotRenameTab: on('robot:renameTab'),
+  onRobotAction: on('robot:action'),
+  robotServiceLogs: (root, service, lines) => ipcRenderer.invoke('robot:serviceLogs', root, service, lines),
   skillStatus: () => ipcRenderer.invoke('skills:status'),
   installSkill: (options) => ipcRenderer.invoke('skills:install', options),
   // Terminaux
@@ -62,6 +74,7 @@ contextBridge.exposeInMainWorld('api', {
   onRemoteViewers: on('remote:viewers'),
   onRemoteAction: on('remote:action'),
   onRemoteChanged: on('remote:changed'),
+  onBrowserCast: on('browser:cast'),
 
   // Presse-papiers
   readClipboard: () => ipcRenderer.invoke('clip:read'),
@@ -88,7 +101,7 @@ contextBridge.exposeInMainWorld('api', {
   dropSpace: (state, sx, sy) => ipcRenderer.invoke('win:dropSpace', state, sx, sy),
   closeWindowNow: (returnState) => ipcRenderer.send('win:closeNow', returnState),
   onReceiveSpaces: (cb) => ipcRenderer.on('win:receive', (_e, state) => cb(state)),
-  onCloseRequest: (cb) => ipcRenderer.on('win:closeRequest', () => cb()),
+  onCloseRequest: (cb) => ipcRenderer.on('win:closeRequest', (_e, opts) => cb(opts || {})),
 
   // Workspaces
   pickWorkspace: () => ipcRenderer.invoke('ws:pick'),
@@ -132,7 +145,7 @@ contextBridge.exposeInMainWorld('api', {
   subscriptionsClaudeInstall: () => ipcRenderer.invoke('subscriptions:claudeInstall'),
 
   // Services du workspace
-  svcOpen: (root) => ipcRenderer.invoke('svc:open', root),
+  svcOpen: (root, options) => ipcRenderer.invoke('svc:open', root, options),
   svcStart: (root, id) => ipcRenderer.invoke('svc:start', root, id),
   svcStop: (root, id) => ipcRenderer.invoke('svc:stop', root, id),
   svcRestart: (root, id) => ipcRenderer.invoke('svc:restart', root, id),

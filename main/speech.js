@@ -4,6 +4,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { pathKey } = require('./platform');
 const { socketPath, listenLocal } = require('./local-socket');
+const { ACTIONS } = require('./robot-actions');
 
 function pipeFor(userData) {
   const hash = crypto.createHash('sha256').update(pathKey(path.resolve(userData))).digest('hex').slice(0, 16);
@@ -11,11 +12,13 @@ function pipeFor(userData) {
 }
 
 class Speech {
-  constructor({ userData, deliver, openFile }) {
+  constructor({ userData, deliver, openFile, renameTab, command }) {
     this.pipe = pipeFor(userData);
     this.historyFile = path.join(userData, 'speech-history.jsonl');
     this.deliver = deliver;
     this.openFile = openFile;
+    this.renameTab = renameTab;
+    this.command = command;
     this.windows = new Map();
     this.sockets = new Set();
     this.historyQueue = Promise.resolve();
@@ -205,17 +208,25 @@ class Speech {
 
   async handle(message) {
     if (message.action === 'list') return this.list().map(({ rid, name }) => ({ rid, name }));
-    if (message.action === 'open' && (typeof message.session !== 'string' || !message.session)) throw new Error('Session terminal requise.');
+    const terminalAction = message.action === 'open' || message.action === 'rename-tab' || ACTIONS.includes(message.action);
+    if (terminalAction && (typeof message.session !== 'string' || !message.session)) throw new Error('Session terminal requise.');
     const target = this.target(message);
+    if (terminalAction && !target.sessions.includes(message.session)) throw new Error('Session terminal introuvable.');
+    if (ACTIONS.includes(message.action)) return this.command(target, message);
     if (message.action === 'history') return this.history(target.rid);
     if (message.action === 'open') {
-      if (!target.sessions.includes(message.session)) throw new Error('Session terminal introuvable.');
       if (typeof message.file !== 'string' || !path.isAbsolute(message.file) || message.file.includes('\0')) throw new Error('Chemin de fichier absolu requis.');
       const stat = await fs.promises.stat(message.file);
       if (!stat.isFile()) throw new Error('Le chemin ne désigne pas un fichier.');
       await fs.promises.access(message.file, fs.constants.R_OK);
       await this.openFile(target, message.file);
       return { rid: target.rid, name: target.name, file: message.file };
+    }
+    if (message.action === 'rename-tab') {
+      if (typeof message.title !== 'string' || !message.title.trim() || message.title.length > 4000 ||
+        /[\x00-\x1f\x7f]/.test(message.title)) throw new Error('Titre vide, trop long ou contenant un caractère de contrôle.');
+      await this.renameTab(target, message.session, message.title);
+      return { rid: target.rid, session: message.session, title: message.title };
     }
     if (message.action !== 'say') throw new Error('Action inconnue.');
     if (typeof message.text !== 'string' || !message.text.trim() || message.text.length > 4000) throw new Error('Message vide ou trop long (4000 caractères maximum).');

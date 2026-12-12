@@ -83,7 +83,11 @@
       try { fit.fit(); } catch {}
 
       term.onData((d) => {
-        tab.space.lastInput = Date.now(); // pour distinguer l'écho de la frappe d'un vrai travail
+        // Pendant le rejeu, xterm répond aux anciennes requêtes (souris, position du curseur…) :
+        // ces réponses ne doivent pas atteindre le shell vivant, qui les afficherait en texte.
+        if (tab.replaying) return;
+        if (MOUSE_REPORT.test(d)) tab.lastMouseReport = Date.now();
+        else tab.space.lastInput = Date.now(); // pour distinguer l'écho de la frappe d'un vrai travail
         if (tab.exited) { if (d === '\r') start(tab); return; }
         api.write(tab.ptyId, d);
       });
@@ -382,13 +386,27 @@
     if (tab.exited) return;
     tab.exited = true;
     tab.el.classList.add('exited');
-    tab.term.write(`\r\n\x1b[90m[${I18n.t('Processus terminé (code {0}) — Entrée pour relancer, Ctrl+Maj+W pour fermer', code)}]\x1b[0m\r\n`);
+    tab.term.write(MOUSE_OFF + `\r\n\x1b[90m[${I18n.t('Processus terminé (code {0}) — Entrée pour relancer, Ctrl+Maj+W pour fermer', code)}]\x1b[0m\r\n`);
     const terms = tab.space.tabs.filter((t) => t.kind === 'terminal');
     if (terms.every((t) => t.exited)) tab.space.robotEl.classList.add('exited');
     if (!quiet) CAI.say(tab.space, code === 0 ? 'Mission accomplie !' : `Aïe, code ${code}…`);
   }
 
+  // Un programme plein écran qui se termine sans désactiver le suivi de la souris (Ctrl+C, plantage)
+  // laisse xterm envoyer ses rapports au shell, qui les affiche en texte (« [<35;12;5M »).
+  // Si un rapport récent revient tel quel en écho, plus personne ne l'interprète : on coupe le mode souris.
+  const MOUSE_REPORT = /^(\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[M[\s\S]{3})+$/;
+  const MOUSE_ECHO = /(^|[^\x1b])(\^\[)?\[<\d+;\d+;\d+[Mm]/;
+  const MOUSE_OFF = '\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l';
+  function resetStuckMouse(tab, data) {
+    if (!tab.lastMouseReport || Date.now() - tab.lastMouseReport > 2000) return;
+    if (tab.term.modes?.mouseTrackingMode === 'none' || !MOUSE_ECHO.test(data)) return;
+    tab.lastMouseReport = 0;
+    tab.term.write(MOUSE_OFF);
+  }
+
   function writeOutput(tab, pid, item) {
+    resetStuckMouse(tab, item.data);
     writeChunked(tab.term, item.data, () => {
       tab.renderedSeq = item.seq;
       api.ackData?.(pid, item.token);

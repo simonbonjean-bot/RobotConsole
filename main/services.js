@@ -35,7 +35,7 @@ class Services {
     if (w) { w.defs = defs; this.push(root); }
   }
 
-  async open(root, wc) {
+  async open(root, wc, options = {}) {
     let w = this.ws.get(root);
     if (!w) {
       w = { defs: this.defsOf(root), st: new Map(), subs: new Set(), autostarted: false };
@@ -56,7 +56,7 @@ class Services {
       w.subs.add(wc);
       wc.once('destroyed', () => w.subs.delete(wc));
     }
-    if (!w.autostarted) {
+    if (options.autostart !== false && !w.autostarted) {
       w.autostarted = true;
       for (const d of w.defs) if (d.autostart && !this.isRunning(root, d.id)) this.start(root, d.id);
     }

@@ -211,7 +211,11 @@
   function floatWebview(view, slot) {
     view.style.cssText = 'position:fixed;display:none;z-index:1';
     document.body.appendChild(view);
+    let cast = null; // { width, height } : page diffusée sur le téléphone, rendue à sa taille mais invisible sur le PC
+    // (hors écran ou visibility:hidden, Chromium cesse de dessiner la page et le téléphone ne reçoit plus d'images)
     const sync = () => {
+      if (cast) { Object.assign(view.style, { display: 'flex', left: '0px', top: '0px', width: `${cast.width}px`, height: `${cast.height}px`, clipPath: 'inset(100%)', pointerEvents: 'none' }); return; }
+      view.style.clipPath = view.style.pointerEvents = '';
       const visible = slot.isConnected && slot.getClientRects().length > 0;
       const rect = slot.getBoundingClientRect();
       view.style.display = visible && rect.width && rect.height ? 'flex' : 'none';
@@ -225,7 +229,7 @@
     layout.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', schedule);
     schedule();
-    return { sync, schedule, dispose() { size.disconnect(); layout.disconnect(); cancelAnimationFrame(frame); window.removeEventListener('resize', schedule); view.remove(); } };
+    return { sync, schedule, cast(size) { cast = size || null; sync(); }, dispose() { size.disconnect(); layout.disconnect(); cancelAnimationFrame(frame); window.removeEventListener('resize', schedule); view.remove(); } };
   }
 
   // ---------- Copier / coller dans les consoles xterm des outils (services, Docker, tests) ----------
@@ -258,5 +262,35 @@
     });
   }
 
-  window.UI = { h, esc, menu, closeMenus, dialog, prompt, confirm, toast, ansiToHtml, fmtBytes, fmtDuration, floatWebview, termClipboard };
+  // Pictogrammes de bureau rétro : aplats colorés, contours nets et détails en pixels.
+  function robotActionIcon(action) {
+    const marks = {
+      edit: '<path fill="#a9bdd3" d="m4 2 6 6-2 4-4 1 11 11 6-6L10 7V3L7 1l2 5-3 3-5-2Z"/>',
+      rename: '<path fill="#ffda61" d="m3 16 12-12 5 5L8 21H3Z"/><path fill="#ff8e9e" d="m15 4 2-2 5 5-2 2Z"/><path fill="#fff2bd" d="M3 16v5h5Z"/><path d="m6 17 10-10"/>',
+      icon: '<path fill="#62c9ee" d="M3 3h8v8H3Z"/><path fill="#b696ef" d="M14 3h8v8h-8Z"/><path fill="#ffda61" d="M3 14h8v8H3Z"/><path fill="#79dca7" d="M14 14h8v8h-8Z"/>',
+      reset: '<path fill="#6ac8ed" d="M5 9V3L2 6l3 3h6L8 6h7l4 4v6l-4 4H8l-4-4H1l5 7h10l6-6V9l-6-6H8L5 6Z"/>',
+      duplicate: '<path fill="#6fc9eb" d="M3 2h12v16H3Z"/><path fill="#fff8dd" d="M8 6h10l4 4v12H8Z"/><path fill="#bfcbd8" d="M18 6v4h4"/><path d="M11 13h8m-8 3h8m-8 3h5"/>',
+      move: '<path fill="#ffda61" d="M2 5h8l2 3h10v13H2Z"/><path fill="#fff0ad" d="M2 10h20v11H2Z"/><path fill="#5ca6ed" d="M10 13h6V9l7 7-7 7v-4h-6Z"/>',
+      folder: '<path fill="#e9b64d" d="M2 5h8l2 3h10v13H2Z"/><path fill="#ffda61" d="M1 11h23l-4 11H2Z"/><path stroke="#fff0ad" d="M3 13h17"/>',
+      model: '<path fill="#b8c6f7" d="M6 1h17v14H6Z"/><path fill="#839cf1" d="M2 5h17v17H2Z"/><path fill="#e8eeff" d="M2 5h17v4H2Z"/><path fill="#79dca7" d="M8 12v8l8-4Z"/>',
+      close: '<path fill="#ff7788" d="m5 2 7 7 7-7 4 4-7 7 7 7-4 4-7-7-7 7-4-4 7-7-7-7Z"/>',
+      closeOthers: '<path fill="#9eaabe" d="M1 3h15v14H1Z"/><path fill="#e3eaf2" d="M5 7h18v16H5Z"/><path fill="#6580ce" d="M5 7h18v4H5Z"/><path stroke="#d33d57" stroke-width="3" d="m10 14 7 6m0-6-7 6"/>',
+      add: '<path fill="#79dca7" d="M9 2h6v7h7v6h-7v7H9v-7H2V9h7Z"/><path stroke="#dbffe7" d="M10 3v7H3"/>',
+      expand: '<path fill="#d9e3ed" d="M2 3h21v19H2Z"/><path fill="#668ce2" d="M2 3h21v5H2Z"/><path fill="#81ccea" d="M5 11h15v8H5Z"/><path d="M17 5h3"/>',
+      sleep: '<path fill="#ffda61" d="M13 2H8L3 7v10l5 5h9l5-5v-4l-5 2-6-3-2-6Z"/><path fill="#a8d7ff" d="M19 2v3h-3v2h3v3h2V7h3V5h-3V2Z"/>',
+      wake: '<path fill="#ffda61" d="m9 6 6 0 4 4v6l-4 4H9l-4-4v-6Z"/><path stroke="#ffb84e" stroke-width="2" d="M12 1v3m0 18v2M1 13h3m18 0h3M3 4l3 3m15-3-3 3M3 22l3-3m15 3-3-3"/>',
+      mic: '<path fill="#b696ef" d="M8 2h8v13l-2 2h-4l-2-2Z"/><path stroke="#d9e3ed" stroke-width="2" d="M5 11v5l4 4h6l4-4v-5M12 20v3m-5 0h10"/><path d="M11 5h5m-5 3h5m-5 3h5"/>',
+    };
+    const roles = {
+      '#ffda61': 'gold', '#e9b64d': 'gold', '#fff0ad': 'paper', '#ff8e9e': 'red', '#fff2bd': 'paper',
+      '#62c9ee': 'blue', '#6ac8ed': 'blue', '#6fc9eb': 'blue', '#5ca6ed': 'blue', '#81ccea': 'blue', '#a8d7ff': 'blue', '#a9bdd3': 'blue',
+      '#b696ef': 'purple', '#839cf1': 'purple', '#6580ce': 'purple', '#668ce2': 'purple',
+      '#79dca7': 'green', '#dbffe7': 'paper', '#ff7788': 'red', '#d33d57': 'red', '#ffb84e': 'gold',
+      '#fff8dd': 'paper', '#bfcbd8': 'paper', '#d5e0ec': 'paper', '#9eaabe': 'paper', '#e3eaf2': 'paper', '#d9e3ed': 'paper',
+    };
+    const drawing = (marks[action] || marks.icon).replace(/#[\da-f]{6}/gi, (color) => roles[color] ? `var(--icon-${roles[color]}, ${color})` : color);
+    return `<svg class="robot-action-icon retro-action-icon" viewBox="0 0 26 26" fill="none" stroke="var(--icon-ink, #243044)" stroke-width="var(--icon-stroke, 1)" style="shape-rendering:var(--icon-render, crispEdges);stroke-linejoin:var(--icon-join, miter)" aria-hidden="true"><g transform="translate(1 1)" fill-opacity="var(--icon-fill-opacity, 1)">${drawing}</g></svg>`;
+  }
+
+  window.UI = { h, esc, robotActionIcon, menu, closeMenus, dialog, prompt, confirm, toast, ansiToHtml, fmtBytes, fmtDuration, floatWebview, termClipboard };
 })();

@@ -11,6 +11,8 @@ const { EventEmitter } = require('events');
 const WebSocket = require('ws');
 
 const PROTOCOL = 1;
+const HEARTBEAT_MS = 20000; // ping du PC vers le relais
+const DEAD_MS = 50000; // sans signe de vie du relais pendant ce délai, la connexion est considérée morte
 const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
 const writeJson = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v, null, 2)); };
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
@@ -149,14 +151,29 @@ class Relay {
     this.stopped = false;
     const ws = new WebSocket(`${this.cfg.url.replace(/^http/, 'ws')}/ws/host`, { headers: { Authorization: `Bearer ${this.cfg.deviceToken}` }, maxPayload: 4 * 1024 * 1024 });
     this.ws = ws;
-    ws.on('open', () => { this.connected = true; this.error = null; this.retry = 0; this.onChange(); });
-    ws.on('message', (raw) => { let m; try { m = JSON.parse(String(raw)); } catch { return; } this._onRelay(m); });
+    // Vivacité côté PC : sans elle, une connexion à moitié ouverte (veille, changement de réseau,
+    // NAT expiré) reste « connectée » ici alors que le relais l'a déjà fermée, et on ne se reconnecte jamais.
+    let seen = Date.now(), tick = Date.now();
+    const alive = () => { seen = Date.now(); };
+    const hb = setInterval(() => {
+      const now = Date.now();
+      const slept = now - tick > HEARTBEAT_MS * 3; // l'horloge a sauté : le PC sortait de veille
+      tick = now;
+      if (ws.readyState !== 1) return;
+      if (slept || now - seen > DEAD_MS) { try { ws.terminate(); } catch {} return; }
+      try { ws.ping(); } catch {}
+    }, HEARTBEAT_MS);
+    ws.on('pong', alive);
+    ws.on('ping', alive);
+    ws.on('open', () => { alive(); this.connected = true; this.error = null; this.retry = 0; this.onChange(); });
+    ws.on('message', (raw) => { alive(); let m; try { m = JSON.parse(String(raw)); } catch { return; } this._onRelay(m); });
     ws.on('unexpected-response', (_req, res) => {
       this.error = res.statusCode === 401 ? 'Ce PC n\'est plus relié au compte (délié depuis le relais)' : `Relais : erreur ${res.statusCode}`;
       if (res.statusCode === 401) { this.cfg.deviceToken = null; this._save(); }
     });
     ws.on('error', (e) => { if (!this.error) this.error = e.code === 'ENOTFOUND' ? 'Relais introuvable' : e.code === 'ECONNREFUSED' ? 'Relais injoignable' : String(e.message || e); });
     ws.on('close', (code) => {
+      clearInterval(hb);
       if (this.ws !== ws) return;
       this.ws = null;
       this.connected = false;
@@ -177,6 +194,12 @@ class Relay {
     for (const c of [...this.channels.values()]) this._closeChannel(c, false);
     if (ws) { try { ws.close(); } catch {} }
     if (!silent) this.onChange();
+  }
+  // Reconnexion immédiate (sortie de veille, réseau revenu)
+  reconnect() {
+    if (!this.cfg.deviceToken || this.cfg.enabled === false) return;
+    this.retry = 0;
+    this.start();
   }
   _relaySend(m) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)); }
 

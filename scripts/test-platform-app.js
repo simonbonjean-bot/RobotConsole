@@ -55,6 +55,33 @@ app.whenReady().then(async () => {
         throw new Error('Platform UI timed out');
       };
       await wait(() => window.CAI?.activeSpace);
+      await wait(() => document.querySelector('.nav-speak'));
+      if (!document.querySelector('#nav-workspace-avatar svg') || document.querySelector('#nav-workspace-path').textContent !== CAI.ws.root) throw new Error('Sidebar workspace identity or path is missing');
+      if (document.querySelectorAll('.nav-workspace-robot').length !== CAI.spaces.length) throw new Error('Workspace roster does not include every robot');
+      const originalPromptOpen = PromptEditor.open;
+      let spokenTab, spokenOptions;
+      try {
+        PromptEditor.open = (tab, options) => { spokenTab = tab; spokenOptions = options; };
+        document.querySelector('.nav-zone.current .nav-speak').click();
+        if (spokenTab !== CAI.activeSpace.activeTab || !spokenOptions?.listen) throw new Error('Sidebar microphone did not start prompt dictation for its robot');
+      } finally { PromptEditor.open = originalPromptOpen; }
+      const activeTabCard = document.querySelector('.nav-tab[aria-current="page"]').closest('.nav-tab-card');
+      if (!activeTabCard.querySelector('[data-command="rename-tab"]') || !activeTabCard.querySelector('[data-command="close-tab"]') || !activeTabCard.querySelector('.nav-tab-more')) throw new Error('Sidebar tab is missing its primary actions or full menu');
+      const originalRenamePrompt = UI.prompt;
+      let renamedTitle;
+      try {
+        UI.prompt = async (label, value) => { renamedTitle = value; return null; };
+        activeTabCard.querySelector('[data-command="rename-tab"]').click();
+        if (renamedTitle !== CAI.activeSpace.activeTab.title) throw new Error('Sidebar rename targeted the wrong tab');
+      } finally { UI.prompt = originalRenamePrompt; }
+      document.querySelector('.nav-zone.current [data-command="edit-robot"]').click();
+      if (!document.querySelector('.studio-overlay h2')?.textContent.includes(CAI.activeSpace.name)) throw new Error('Sidebar robot editor targeted the wrong zone');
+      document.querySelector('.studio-overlay .settings-head .icon-btn').click();
+      const emojiTab = CAI.activeSpace.activeTab;
+      document.querySelector('.nav-tab[aria-current="page"]').closest('.nav-tab-card').querySelector('.nav-tab-emoji').click();
+      if (!document.querySelector('.emj')) throw new Error('Sidebar emoji button did not open the picker');
+      document.querySelector('.emj [data-icon="🚀"]').click();
+      if (emojiTab.icon !== '🚀') throw new Error('Sidebar emoji selection did not update its tab');
       await wait(() => document.querySelector('#status-usage')?.textContent.includes('25 %'));
       if (CAI.spaces.some((space) => space.tabs.some((tab) => tab.kind === 'subscriptions'))) throw new Error('Legacy usage tab was restored');
       if (CAI.activeSpace.activeTab?.kind !== 'terminal') throw new Error('Removing the legacy usage tab changed the selected terminal');
@@ -109,6 +136,26 @@ app.whenReady().then(async () => {
         for (const style of ['classic', 'compact', 'dock', 'labels', 'flat']) {
           Settings.set({ crewStyle: style });
           await frames();
+          const topbar = document.querySelector('#topbar');
+          const crew = document.querySelector('#crew');
+          const spacer = topbar.querySelector('.tb-spacer');
+          const region = (element) => getComputedStyle(element).getPropertyValue('-webkit-app-region');
+          const spacerBounds = spacer.getBoundingClientRect();
+          if (region(crew) !== 'drag' || region(spacer) !== 'drag' ||
+              spacerBounds.width <= 0 || spacerBounds.height < topbar.clientHeight) {
+            throw new Error('Empty robot bar areas are not native window drag regions in ' + style);
+          }
+          for (const element of [...crew.children, ...topbar.querySelectorAll('button')]) {
+            if (region(element) !== 'no-drag') throw new Error('Robot bar control became a window drag region in ' + style);
+          }
+          for (const dragClass of ['dragging-space', 'dragging-tab']) {
+            document.body.classList.add(dragClass);
+            try {
+              if (region(crew) !== 'no-drag') throw new Error('Robot bar drop area is blocked in ' + style);
+            } finally {
+              document.body.classList.remove(dragClass);
+            }
+          }
           await new Promise((resolve) => terminal.term.write('\\x1b[' + terminal.term.rows + ';1HLAST-LINE', resolve));
           await frames();
           const bar = document.querySelector('#status-bar').getBoundingClientRect();

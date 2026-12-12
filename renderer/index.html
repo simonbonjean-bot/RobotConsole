@@ -17,7 +17,15 @@
   <link rel="stylesheet" href="subscriptions.css" />
   <link rel="stylesheet" href="status-bar.css" />
   <link rel="stylesheet" href="prompt-editor.css" />
+  <link rel="stylesheet" href="voice.css" />
   <link rel="stylesheet" href="command-palette.css" />
+  <link rel="stylesheet" href="navigation.css" />
+  <link rel="stylesheet" href="icon-themes.css" />
+  <link rel="stylesheet" href="sidebar-themes.css" />
+  <link rel="stylesheet" href="density.css" />
+  <link rel="stylesheet" href="navigation-hierarchy.css" />
+  <link rel="stylesheet" href="tab-icon-sizes.css" />
+  <link rel="stylesheet" href="workspace-card.css" />
 </head>
 <body>
   <div id="boot" class="boot" role="status" aria-live="polite">
@@ -29,6 +37,8 @@
     </div>
   </div>
   <header id="topbar">
+    <button id="btn-navigation" class="tb-btn ghost" title="Panneau de navigation" aria-label="Panneau de navigation" aria-controls="navigation" aria-expanded="true">☰</button>
+    <select id="workspace-view" class="tb-btn" title="Vue du workspace" aria-label="Vue du workspace"><option value="sidebar">Vue latérale</option><option value="classic">Vue classique</option><option value="full">Vue complète</option></select>
     <button id="ws-badge" class="ws-badge"></button>
     <button id="btn-new-space" class="tb-btn compact" aria-label="Nouvel espace" title="Nouvel espace : terminal, explorateur, tests, Docker, services… (Ctrl+Maj+N : terminal)">＋</button>
     <button id="btn-layout" class="tb-btn compact" aria-label="Disposition" title="Dispositions suggérées (Ctrl+Maj+L)">⊞</button>
@@ -39,6 +49,27 @@
     <button id="btn-help" class="tb-btn ghost" title="Raccourcis clavier">?</button>
   </header>
 
+  <aside id="navigation" aria-label="Navigation des écrans, zones et onglets">
+    <div class="nav-workspace">
+      <div class="nav-workspace-identity">
+        <button id="nav-workspace-avatar" class="robot" aria-label="Actions du workspace" title="Actions du workspace"></button>
+        <div class="nav-workspace-copy">
+          <label for="nav-workspaces">Workspace</label>
+          <select id="nav-workspaces" aria-label="Changer de workspace"></select>
+          <span id="nav-workspace-path" data-no-i18n></span>
+        </div>
+        <div class="nav-actions"><button id="nav-open-workspace" class="tb-btn" title="Ouvrir un dossier…">Ouvrir un dossier…</button><button id="nav-workspace-menu" class="icon-btn" aria-label="Actions du workspace" title="Actions du workspace">⋯</button></div>
+      </div>
+      <div class="nav-workspace-team-heading"><span id="nav-workspace-team-title">Robots du workspace</span><span id="nav-workspace-team-count"></span></div>
+      <div id="nav-workspace-robots" role="group" aria-labelledby="nav-workspace-team-title"></div>
+    </div>
+    <div class="nav-tools">
+      <input id="nav-search" type="search" placeholder="Rechercher un écran, une zone, un onglet…" aria-label="Rechercher dans la navigation" />
+      <div class="nav-actions"><button id="nav-new-zone" class="tb-btn">＋ Nouvelle zone</button><button id="nav-models" class="icon-btn" title="Modèles" aria-label="Modèles">🧩</button></div>
+    </div>
+    <div class="nav-heading"><strong>Vos écrans & robots</strong><button id="nav-add-screen" class="icon-btn" title="Nouvel écran" aria-label="Nouvel écran">＋</button></div>
+    <nav id="navigation-list" aria-label="Écrans, zones et onglets"></nav>
+  </aside>
   <main id="spaces"></main>
   <footer id="status-bar" aria-label="Barre d’état">
     <button id="status-sessions" type="button" aria-controls="status-panel" aria-expanded="false">Sessions : …</button>
@@ -80,6 +111,7 @@
   <script src="../shared/prompt.js"></script>
   <script src="../shared/command-palette.js"></script>
   <script src="../shared/shortcuts.js"></script>
+  <script src="../shared/voice.js"></script>
   <script src="i18n-en.js"></script>
 <script src="i18n.js"></script>
 <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
@@ -92,6 +124,9 @@
   <script src="../node_modules/marked/lib/marked.umd.js"></script>
   <script src="../node_modules/dompurify/dist/purify.min.js"></script>
   <script src="ui.js"></script>
+  <script src="icon-themes.js"></script>
+  <script src="sidebar-themes.js"></script>
+  <script src="density.js"></script>
   <script src="tool-icons-data.js"></script>
   <script src="tool-icons.js"></script>
   <script src="robot.js"></script>
@@ -106,6 +141,7 @@
   <script src="editor.js"></script>
   <script src="layout.js"></script>
   <script src="terminal-tab.js"></script>
+  <script src="voice-input.js"></script>
   <script src="prompt-editor.js"></script>
   <script src="explorer-tab.js"></script>
   <script src="tests-tab.js"></script>
@@ -114,11 +150,14 @@
   <script src="model-usage.js"></script>
   <script src="status-bar.js"></script>
   <script src="browser-tab.js"></script>
+  <script src="service-logs-tab.js"></script>
+  <script src="robot-actions.js"></script>
   <script src="../node_modules/@dagrejs/dagre/dist/dagre.min.js"></script>
   <script src="prisma-diagram.js"></script>
   <script src="prisma-tab.js"></script>
   <script src="graphify-tab.js"></script>
   <script src="command-palette.js"></script>
+  <script src="navigation.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

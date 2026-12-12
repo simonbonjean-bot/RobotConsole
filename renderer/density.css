@@ -1,0 +1,66 @@
+/* RobotConsole — densité et apparence des boutons (chargé en dernier : pilote les valeurs des autres feuilles) */
+:root { --btn-px: 10px; --btn-py: 4px; --btn-bw: 1px; --btn-r: 7px; --btn-fs: 13px; --ui-gap: 6px; --act-box: 44px; --icon-box: 26px; --tab-h: 34px; --head-h: 48px; --pad: 14px; --bar-h: 62px; --bar-zoom: 1; }
+
+/* ----- Boutons à texte ----- */
+:root:not([data-density="normal"]) :is(.tb-btn, .rm-tab, .prompt-fold, .voice-tool, .prompt-toolbar .tb-btn, .prompt-footer .tb-btn, .menu .tb-btn):not(.compact):not(.ghost):not(.prompt-mic) {
+  padding: var(--btn-py) var(--btn-px); border-width: var(--btn-bw); border-radius: var(--btn-r); font-size: var(--btn-fs);
+}
+:root:not([data-density="normal"]) .tb-btn.ghost { padding-block: var(--btn-py); border-width: var(--btn-bw); border-radius: var(--btn-r); }
+:root:not([data-density="normal"]) #topbar > .tb-btn.compact { height: calc(var(--act-box) * .66); width: calc(var(--act-box) * .7); border-radius: var(--btn-r); border-width: var(--btn-bw); font-size: var(--btn-fs); }
+:root:not([data-density="normal"]) .set-input { padding: var(--btn-py) calc(var(--btn-px) * .8); border-width: var(--btn-bw); border-radius: var(--btn-r); font-size: var(--btn-fs); }
+:root:not([data-density="normal"]) .crew-add, :root .ws-badge { border-radius: var(--btn-r); border-width: var(--btn-bw); }
+
+/* ----- Boutons d'icônes ----- */
+:root:not([data-density="normal"]) .icon-btn { width: var(--icon-box); height: var(--icon-box); border-radius: var(--btn-r); font-size: calc(var(--icon-box) * .55); }
+:root:not([data-density="normal"]) :is(.nav-command, .nav-zone-controls .nav-speak, .space-head .robot-action-btn, .icon-live-button) {
+  width: var(--act-box); height: var(--act-box); flex-basis: var(--act-box); border-width: var(--btn-bw); border-radius: var(--btn-r);
+}
+:root:not([data-density="normal"]) :is(.robot-action-icon, .nav-command-icon, .space-head .robot-action-btn .robot-action-icon, .nav-zone-controls .nav-speak > svg) {
+  width: calc(var(--act-box) - 8px); height: calc(var(--act-box) - 8px); flex-basis: calc(var(--act-box) - 8px);
+}
+:root:not([data-density="normal"]) .space-head .robot-action-btn { width: var(--act-box); height: var(--act-box); }
+
+/* ----- Barres : onglets, en-tête de zone, espacements ----- */
+:root:not([data-density="normal"]) .tab { height: var(--tab-h); border-radius: var(--btn-r) var(--btn-r) 0 0; }
+:root:not([data-density="normal"]) .space-head { min-height: var(--head-h); height: auto; gap: var(--ui-gap); }
+:root:not([data-density="normal"]) .tabs { gap: calc(var(--ui-gap) / 2); }
+:root:not([data-density="normal"]) #topbar { gap: var(--ui-gap); }
+:root:not([data-density="normal"]) .prompt-toolbar, :root .prompt-footer, :root .prompt-voice-tools { gap: var(--ui-gap); }
+
+/* ----- Panneaux (barre latérale, cartes) : l'apparence d'origine n'est pas modifiée ----- */
+:root:not([data-density="normal"]) .tabs .tab { height: var(--tab-h); font-size: var(--btn-fs); }
+:root:not([data-density="normal"]) #topbar { height: var(--bar-h); }
+:root:not([data-density="normal"]) #spaces { top: var(--bar-h) !important; }
+:root:not([data-density="normal"]) #navigation { top: var(--bar-h); }
+:root:not([data-density="normal"]) #topbar #crew { zoom: var(--bar-zoom); }
+:root:not([data-density="normal"]) .nav-heading { padding: var(--pad) calc(var(--pad) * 1.3) calc(var(--pad) * .5) calc(var(--pad) * 1.4); }
+:root:not([data-density="normal"]) #navigation-list { padding: 4px var(--pad) calc(var(--pad) * 1.5); }
+:root:not([data-density="normal"]) .nav-tools { padding: var(--pad) calc(var(--pad) * 1.3) 0; }
+:root:not([data-density="normal"]) .nav-workspace { margin: 0 var(--pad); padding: calc(var(--pad) * .7) calc(var(--pad) * .85); border-radius: calc(var(--btn-r) * 1.6); }
+:root:not([data-density="normal"]) :is(#nav-workspaces, #nav-search) { padding: calc(var(--pad) * .55) calc(var(--pad) * .7); border-radius: var(--btn-r); }
+:root:not([data-density="normal"]) .nav-zone { margin: calc(var(--pad) * .5) 0 calc(var(--pad) * .8); padding: 0 calc(var(--pad) * .85) calc(var(--pad) * .85); border-radius: calc(var(--btn-r) * 2.2); }
+:root:not([data-density="normal"]) .nav-zone > .nav-row > .nav-target { padding: calc(var(--pad) * .6) 4px calc(var(--pad) * 1.4); }
+:root:not([data-density="normal"]) .nav-tabs { gap: calc(var(--pad) * .7); margin-top: calc(var(--pad) * .8); padding-top: calc(var(--pad) * .6); }
+:root:not([data-density="normal"]) .nav-tab-card { padding: calc(var(--pad) * .7); border-radius: calc(var(--btn-r) * 2); }
+:root:not([data-density="normal"]) .nav-tab-card .nav-tab { min-height: calc(var(--pad) * 3); padding: calc(var(--pad) * .6); gap: calc(var(--pad) * .7); font-size: var(--btn-fs); }
+
+/* ----- Styles de bouton ----- */
+:root[data-btn-style="outline"] :is(.tb-btn:not(.primary), .nav-command, .space-head .robot-action-btn) { background: transparent; box-shadow: none; border-color: color-mix(in srgb, var(--muted) 60%, transparent); }
+:root[data-btn-style="outline"] :is(.tb-btn:not(.primary), .nav-command, .space-head .robot-action-btn):hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+:root[data-btn-style="soft"] :is(.tb-btn:not(.primary), .nav-command, .space-head .robot-action-btn) { border-color: transparent; background: color-mix(in srgb, var(--muted) 16%, transparent); box-shadow: none; }
+:root[data-btn-style="soft"] :is(.tb-btn:not(.primary), .nav-command, .space-head .robot-action-btn):hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+:root[data-btn-style="flat"] :is(.tb-btn:not(.primary), .nav-command, .space-head .robot-action-btn) { border-color: transparent; background: transparent; box-shadow: none; }
+:root[data-btn-style="flat"] :is(.tb-btn:not(.primary), .nav-command, .space-head .robot-action-btn):hover:not(:disabled) { background: var(--hover); }
+:root[data-btn-style="raised"] :is(.tb-btn:not(.primary), .nav-command, .space-head .robot-action-btn) { box-shadow: 0 2px 0 color-mix(in srgb, #000 55%, transparent), inset 0 1px 0 #ffffff22; }
+:root[data-btn-style="raised"] :is(.tb-btn:not(.primary), .nav-command, .space-head .robot-action-btn):active:not(:disabled) { transform: translateY(1px); box-shadow: 0 1px 0 #0007; }
+
+/* ----- Aperçu dans les réglages ----- */
+.density-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 8px 0 12px; }
+.density-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; text-align: left; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); color: var(--text); cursor: pointer; }
+.density-card:hover { border-color: var(--muted); }
+.density-card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.density-card small { color: var(--muted); font-size: 11px; line-height: 1.3; }
+.density-card .dc-demo { display: flex; align-items: center; gap: var(--dc-gap); padding: 4px; border-radius: 6px; background: var(--bg); }
+.density-card .dc-demo i { display: block; flex: 1; height: var(--dc-h); border: 1px solid var(--muted); border-radius: var(--dc-r); background: color-mix(in srgb, var(--muted) 18%, transparent); }
+.density-live { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-gap); padding: 10px; margin: 8px 0; border: 1px dashed var(--border); border-radius: 10px; background: var(--bg); }
+.density-live .icon-btn { border: 1px solid var(--border); background: var(--panel-2); }

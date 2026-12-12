@@ -7,6 +7,7 @@ const { spawnSync } = require('node:child_process');
 const { Speech } = require('../main/speech');
 const { parse, request } = require('../bin/robot-say.js');
 const { parse: parseOpen } = require('../bin/robot-open.js');
+const { parse: parseRename } = require('../bin/robot-rename-tab.js');
 const { SpeechVoice, voiceCommand } = require('../main/speech-voice');
 const { install, inspect, SKILLS } = require('./install-robot-skill');
 
@@ -38,6 +39,50 @@ test('robot-open accepts one literal path and requires an integrated terminal', 
   for (const args of [[], [' '], ['one.md', 'two.md'], ['--robot'], ['bad\0path']]) assert.throws(() => parseOpen(args, env));
   assert.throws(() => parseOpen(['todo.md'], {}), /terminal intégré/);
   assert.throws(() => parseOpen(['todo.md'], { ROBOTCONSOLE_SESSION: 'p1' }), /terminal intégré/);
+});
+
+test('robot-rename-tab parses a literal title and requires an integrated terminal', () => {
+  const env = { ROBOTCONSOLE_SESSION: 'p1', ROBOTCONSOLE_SPEECH_PIPE: 'pipe' };
+  assert.deepEqual(parseRename(['API - authentification'], env), { action: 'rename-tab', session: 'p1', title: 'API - authentification' });
+  assert.equal(parseRename(['--', '--literal'], env).title, '--literal');
+  assert.deepEqual(parseRename(['--help'], {}), { action: 'help' });
+  for (const args of [[], [' '], ['one', 'two'], ['--unknown'], ['bad\nname'], ['bad\0name'], ['x'.repeat(4001)]]) {
+    assert.throws(() => parseRename(args, env));
+  }
+  assert.throws(() => parseRename(['Title'], {}), /terminal intégré/);
+});
+
+test('robot-rename-tab subprocess follows its session and reports invalid requests and delivery failures', async (t) => {
+  const { spawn } = require('node:child_process');
+  const { speech, root } = fixture(t);
+  const renamed = [];
+  speech.renameTab = async (target, session, title) => renamed.push([target.rid, session, title]);
+  speech.publish(1, [{ rid: 'r1', name: 'One', sessions: ['p1'], roots: [root] }]);
+  await speech.start();
+  const cli = (title) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'bin', 'robot-rename-tab.js'), title], {
+      cwd: root, env: { ...process.env, ROBOTCONSOLE_SESSION: 'p1', ROBOTCONSOLE_SPEECH_PIPE: speech.pipe },
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stderr }));
+  });
+  const title = 'API <script> - $(literal)';
+  assert.deepEqual(await cli(title), { code: 0, stderr: '' });
+  speech.publish(1, [{ rid: 'r1', name: 'One', sessions: [], roots: [root] }]);
+  speech.publish(2, [{ rid: 'r2', name: 'Two', sessions: ['p1'], roots: [root] }]);
+  assert.deepEqual(await cli(title), { code: 0, stderr: '' });
+  assert.deepEqual(renamed, [['r1', 'p1', title], ['r2', 'p1', title]]);
+  const message = { action: 'rename-tab', session: 'p1', title };
+  for (const patch of [{ session: '' }, { session: 'missing' }, { robot: 'r1' }, { title: null }, { title: ' ' }, { title: 'bad\nname' }]) {
+    await assert.rejects(request(speech.pipe, { ...message, ...patch }));
+  }
+  assert.equal(renamed.length, 2);
+  speech.renameTab = async () => { throw new Error('Tab closed'); };
+  const failure = await cli(title);
+  assert.equal(failure.code, 1);
+  assert.match(failure.stderr, /Tab closed/);
 });
 
 test('robot-open transport follows the terminal and rejects invalid files or renderer failures', async (t) => {
@@ -305,7 +350,7 @@ test('revoking speech permission stops playback and cancels queued messages', as
 test('skill installer supports all three assistants and refuses conflicting files', (t) => {
   const { root } = fixture(t);
   const targets = install(root);
-  assert.equal(targets.length, 8);
+  assert.equal(targets.length, SKILLS.length * 2);
   for (const skill of SKILLS) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'skills', skill, 'SKILL.md'));
     for (const folder of ['.claude', '.agents']) assert.ok(fs.readFileSync(path.join(root, folder, 'skills', skill, 'SKILL.md')).equals(source));

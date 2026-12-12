@@ -22,7 +22,9 @@ const Remote = require('./main/remote');
 const Relay = require('./main/relay');
 const { Speech } = require('./main/speech');
 const { SpeechVoice } = require('./main/speech-voice');
+const { Stt } = require('./main/stt');
 const RobotSkill = require('./scripts/install-robot-skill');
+const { RobotActions } = require('./main/robot-actions');
 const { PromptStore } = require('./main/prompt-store');
 const { PromptAssistant } = require('./main/prompt-assistant');
 const PromptText = require('./shared/prompt');
@@ -254,6 +256,22 @@ const ptyHost = new PtyClient(app.getPath('userData'));
 let speechSeq = 0;
 const speechPending = new Map();
 const speechVoice = new SpeechVoice();
+const stt = new Stt({ userData });
+const STT_MODELS = ['tiny', 'base', 'small'];
+const STT_LANGS = ['auto', 'fr', 'en', 'es', 'de', 'it', 'pt', 'nl'];
+ipcMain.handle('stt:transcribe', (e, audio, options = {}) => {
+  const model = STT_MODELS.includes(options.model) ? options.model : 'base';
+  const language = STT_LANGS.includes(options.language) ? options.language : 'fr';
+  return stt.transcribe(audio, { model, language }, (loaded, total) => { if (!e.sender.isDestroyed()) e.sender.send('stt:progress', loaded, total); });
+});
+ipcMain.handle('stt:stream-supports', (_e, language) => Stt.streamSupports(language));
+ipcMain.handle('stt:stream-open', (e, language) => stt.streamOpen(STT_LANGS.includes(language) ? language : 'fr',
+  (text) => { if (!e.sender.isDestroyed()) e.sender.send('stt:partial', text); },
+  (loaded, total) => { if (!e.sender.isDestroyed()) e.sender.send('stt:progress', loaded, total); }));
+ipcMain.on('stt:stream-chunk', (_e, sid, audio) => stt.streamChunk(sid, audio));
+ipcMain.handle('stt:stream-close', (_e, sid) => stt.streamClose(sid));
+ipcMain.handle('stt:preload', (e, model) => stt.preload(STT_MODELS.includes(model) ? model : 'base', (loaded, total) => { if (!e.sender.isDestroyed()) e.sender.send('stt:progress', loaded, total); }));
+const robotActions = new RobotActions({ ptyHost, deliver: (target, action) => robotRequest(target, 'robot:action', action) });
 function robotRequest(target, channel, ...args) {
   return new Promise((resolve, reject) => {
     const wc = windows.get(target.wcId)?.win.webContents;
@@ -266,7 +284,9 @@ function robotRequest(target, channel, ...args) {
 }
 const speech = new Speech({
   userData,
+  command: (target, message) => robotActions.handle(target, message),
   deliver: (target, text, session) => robotRequest(target, 'speech:say', text, session),
+  renameTab: (target, session, title) => robotRequest(target, 'robot:renameTab', session, title),
   openFile: (target, file) => {
     const win = windows.get(target.wcId)?.win;
     if (win && !win.isDestroyed()) {
@@ -297,13 +317,14 @@ ipcMain.handle('speech:voice', (e, text, volume, rid) => {
   return speechVoice.speak(text, volume, allowed, robot.voiceName || '');
 });
 ipcMain.handle('speech:voices', () => speechVoice.listVoices());
-ipcMain.on('speech:result', (e, id, error) => {
+ipcMain.on('speech:result', (e, id, error, result) => {
   const pending = speechPending.get(id);
   if (!pending || pending.wcId !== e.sender.id) return;
   speechPending.delete(id);
   clearTimeout(pending.timer);
-  if (error) pending.reject(new Error(error)); else pending.resolve();
+  if (error) pending.reject(new Error(error)); else pending.resolve(result);
 });
+ipcMain.handle('robot:serviceLogs', (_e, root, service, lines) => robotActions.logs(root, service, lines));
 const owners = new Map(); // sessionId -> Set(webContents)
 function own(id, wc) {
   if (!owners.has(id)) owners.set(id, new Set());
@@ -355,7 +376,60 @@ ptyHost.onDisconnect = (error) => {
 };
 
 // ---------- Accès à distance (téléphone / tablette) ----------
-const remote = new Remote({ ptyHost, getWc: (id) => windows.get(id)?.win.webContents || null, getSpeechHistory: (rid, options) => speech.historyPage(rid, options) });
+// Mise en veille du PC (demandée depuis un téléphone relié par le relais)
+function sleepComputer() {
+  const { execFile } = require('child_process');
+  const done = (err) => { if (err) console.error('[sleep]', err); };
+  if (process.platform === 'win32') {
+    // SetSuspendState('Suspend') : vraie veille, même si la mise en veille prolongée est activée (contrairement à rundll32)
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"], { windowsHide: true }, done);
+  } else if (process.platform === 'darwin') execFile('pmset', ['sleepnow'], done);
+  else execFile('systemctl', ['suspend'], done);
+}
+// Workspaces pilotés à distance (relais) : uniquement des workspaces existants (récents ou déjà ouverts)
+const liveWindows = () => [...windows.values()].filter((w) => !w.closed && !w.win.isDestroyed());
+const remoteWorkspaces = {
+  list() {
+    const open = new Set(liveWindows().filter((w) => w.ws).map((w) => Platform.pathKey(w.ws)));
+    const seen = new Set();
+    const out = [];
+    for (const root of [...recent(), ...liveWindows().map((w) => w.ws).filter(Boolean)]) {
+      const key = Platform.pathKey(root);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ root, name: Workspace.load(root).name, open: open.has(key) });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name) || a.root.localeCompare(b.root));
+  },
+  open(root) {
+    const known = this.list().find((w) => sameWs(w.root, root));
+    if (!known) throw new Error('Workspace inconnu sur ce PC');
+    if (splash && !splash.isDestroyed()) leaveSplash(() => createWindow({ ws: known.root }));
+    else createWindow({ ws: known.root });
+  },
+  async close(root) {
+    const mine = liveWindows().filter((w) => w.ws && sameWs(w.ws, root));
+    if (!mine.length) throw new Error('Ce workspace n\'est pas ouvert');
+    // Fermer la dernière fenêtre quitterait l'application… et couperait le relais
+    if (!liveWindows().some((w) => !mine.includes(w)) && !(splash && !splash.isDestroyed())) throw new Error('C\'est le dernier workspace ouvert : ouvrez-en un autre avant de le fermer');
+    const gone = (w) => new Promise((resolve) => { if (w.win.isDestroyed()) return resolve(); w.win.once('closed', resolve); });
+    const within = (p, ms) => Promise.race([p, new Promise((resolve) => setTimeout(resolve, ms))]);
+    // Fenêtres secondaires : leurs espaces repartent dans la fenêtre principale (sans question sur le PC)
+    const secondaries = mine.filter((w) => w.winId !== 'main');
+    for (const w of secondaries) { w.remoteClose = true; w.win.webContents.send('win:closeRequest', { remote: true }); }
+    await within(Promise.all(secondaries.map(gone)), 15000);
+    const main = mine.find((w) => w.winId === 'main');
+    if (main && !main.win.isDestroyed()) {
+      if (secondaries.length) await new Promise((resolve) => setTimeout(resolve, 500)); // laisse la fenêtre principale enregistrer les espaces reçus
+      main.win.close();
+      await within(gone(main), 15000);
+    }
+    if (mine.some((w) => !w.win.isDestroyed())) throw new Error('Fermeture incomplète : une fenêtre n\'a pas répondu');
+  },
+};
+let voiceCfg = { model: 'base', language: 'fr', sayEnter: true };
+ipcMain.on('stt:config', (_e, c) => { if (c && typeof c === 'object') voiceCfg = { model: STT_MODELS.includes(c.model) ? c.model : 'base', language: STT_LANGS.includes(c.language) ? c.language : 'fr', sayEnter: c.sayEnter !== false }; stt.warm(voiceCfg.language); });
+const remote = new Remote({ transcribe: (audio, o, progress) => stt.transcribe(audio, o, progress), voiceConfig: () => voiceCfg, ptyHost, getWc: (id) => windows.get(id)?.win.webContents || null, getSpeechHistory: (rid, options) => speech.historyPage(rid, options), sleep: sleepComputer, workspaces: remoteWorkspaces, startCast: (...a) => require('./main/browser-cast').startCast(...a) });
 function remoteSettings() {
   const s = readJson(dataFile('settings.json'), {}) || {};
   const r = { enabled: false, port: 7777, token: '', ...(s.remote || {}) };
@@ -660,7 +734,7 @@ ipcMain.on('win:closeNow', (e, returnState) => {
       stateStore.update(statePath(me.ws, 'main'), (st) => ({
         ...st, pendingSpaces: [...(st.pendingSpaces || []), returnState],
       }), { version: 2, spaces: [] });
-      createWindow({ ws: me.ws });
+      if (!me.remoteClose) createWindow({ ws: me.ws }); // fermeture du workspace à distance : retrouvés à sa prochaine ouverture
     }
   }
   me.closed = true;
@@ -717,7 +791,7 @@ ipcMain.handle('prompts:pickDocuments', async (e, start) => {
 
 // ---------- Services du workspace ----------
 const services = new Services({ ptyHost, shells: SHELLS });
-ipcMain.handle('svc:open', (e, root) => services.open(root, e.sender));
+ipcMain.handle('svc:open', (e, root, options) => services.open(root, e.sender, options));
 ipcMain.handle('svc:start', (e, root, id) => services.start(root, id).then((sid) => { if (sid) own(sid, e.sender); return sid; }));
 ipcMain.handle('svc:stop', (_e, root, id) => services.stop(root, id));
 ipcMain.handle('svc:restart', (e, root, id) => services.restart(root, id).then((sid) => { if (sid) own(sid, e.sender); return sid; }));
@@ -871,11 +945,15 @@ app.whenReady().then(() => {
   speech.start().catch((error) => { console.error('[speech]', error); dialog.showErrorBox('robot-say', error.message); });
   applyRemote().catch(() => {});
   relay.start();
+  // Après une veille, la connexion au relais est souvent morte sans que le PC le sache
+  const { powerMonitor } = require('electron');
+  powerMonitor.on('resume', () => setTimeout(() => relay.reconnect(), 2000));
+  powerMonitor.on('unlock-screen', () => { if (!relay.connected) relay.reconnect(); });
   const settings = readJson(dataFile('settings.json'), {}) || {};
   if (settings.showSplash === false || process.env.ROBOTCONSOLE_NO_SPLASH) restoreSession();
   else createSplash();
 });
-app.on('before-quit', () => { quitting = true; speech.stop(); speechVoice.stop(); remote.stop(); relay.stop(true); if (windows.size) rememberWindows(); Prisma.closeAll(); Graphify.stopAll(); });
+app.on('before-quit', () => { quitting = true; speech.stop(); speechVoice.stop(); stt.stop(); remote.stop(); relay.stop(true); if (windows.size) rememberWindows(); Prisma.closeAll(); Graphify.stopAll(); });
 let stateQuitReady = false;
 app.on('will-quit', (event) => {
   if (stateQuitReady || !stateStore.files.size) return;

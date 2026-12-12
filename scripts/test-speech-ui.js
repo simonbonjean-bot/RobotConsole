@@ -33,6 +33,8 @@ app.whenReady().then(async () => {
     }
     const appSource = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
     const speechCode = appSource.slice(appSource.indexOf('  function publishSpeech()'), appSource.indexOf('  function talk(space)'));
+    const titleCode = appSource.slice(appSource.indexOf('  function setTabTitle('), appSource.indexOf('  function renameTab(')) +
+      appSource.slice(appSource.indexOf('  function setAutoTitle('), appSource.indexOf('  function markUnread('));
     const modelsSource = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'tab-models.js'), 'utf8');
     const iconCode = modelsSource.slice(modelsSource.indexOf('  function iconHtml('), modelsSource.indexOf('  // Spécification'));
     await win.webContents.executeJavaScript(`
@@ -54,6 +56,8 @@ app.whenReady().then(async () => {
         },
         onSpeech: (callback) => { window.__receive = callback; },
         onRobotOpenFile: () => {},
+        onRobotRenameTab: (callback) => { window.__rename = callback; },
+        onRobotAction: () => {},
         speechResult: (id, error) => { window.__results.push({ id, error }); }
       };
       const { h, esc } = UI;
@@ -73,7 +77,12 @@ app.whenReady().then(async () => {
         robotEl: document.getElementById('robot'), crewFace: document.getElementById('crew-face'), crewEl: document.getElementById('crew-item')
       }];
       spaces[0].activeTab = spaces[0].tabs[1];
+      spaces[0].tabs.forEach((tab) => { tab.space = spaces[0]; tab.titleEl = tab.el; });
+      const renderCrewTabs = () => { window.__crewUpdated = true; };
+      const save = () => { window.__savedTitles = spaces[0].tabs.map((tab) => ({ title: tab.title, customTitle: tab.customTitle })); };
+      ${titleCode}
       ${speechCode}
+      window.__setAutoTitle = setAutoTitle;
       window.__settings = Settings; window.__spaces = spaces; window.__say = say;
       window.__history = speechHistory; window.__publish = publishSpeech;
       I18n.setLang('en');
@@ -194,7 +203,21 @@ app.whenReady().then(async () => {
       return { records: window.__records.length, results: window.__results.length };
     })()`);
     assert.equal(result.results, 7);
+    await win.webContents.executeJavaScript(`(() => {
+      const check = (ok, message) => { if (!ok) throw new Error(message); };
+      const space = window.__spaces[0], tab = space.tabs[0], active = space.activeTab;
+      window.__rename(8, 'r1', 'p1', 'API <b>auth</b>');
+      check(tab.title === 'API <b>auth</b>' && tab.customTitle, 'Renaming sets a custom title on the originating terminal');
+      check(space.activeTab === active, 'Renaming never selects a different tab');
+      check(tab.titleEl.textContent === 'API <b>auth</b>' && !tab.titleEl.querySelector('b'), 'Titles are literal text, not HTML');
+      check(window.__savedTitles[0].title === tab.title && window.__crewUpdated, 'The title is saved and robot tab labels refresh');
+      window.__setAutoTitle(tab, 'Automatic shell title', 'Full shell title');
+      check(tab.title === 'API <b>auth</b>', 'Automatic shell titles never override a custom title');
+      window.__rename(9, 'r1', 'missing', 'Other');
+      check(window.__results.at(-1).error.includes('fermé'), 'A missing terminal is reported without renaming the active tab');
+    })()`);
     console.log('Speech UI: bubbles, history, localization, optional voice and failure reporting passed.');
+    console.log('Rename UI: originating terminal, literal custom title, saved state and automatic-title protection passed.');
   } catch (error) { console.error(error); status = 1; }
   finally { win?.destroy(); app.exit(status); }
 });

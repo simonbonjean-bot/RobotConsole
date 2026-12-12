@@ -75,6 +75,11 @@ app.whenReady().then(async () => {
     assert.equal(messages[0].seq, seq);
     assert.equal(seq, 2, 'Output boundaries also include data produced before a phone subscribes');
     server = http.createServer((req, res) => {
+      if (req.url === '/test-browser.html') {
+        res.setHeader('Content-Type', 'text/html');
+        res.end('<!doctype html><button onclick="this.textContent=\'clicked\'">Interactive page</button>');
+        return;
+      }
       if (req.url === '/test-serialize.js') {
         res.setHeader('Content-Type', 'text/javascript');
         res.end(fs.readFileSync(path.join(__dirname, '..', 'node_modules', '@xterm', 'addon-serialize', 'lib', 'addon-serialize.js')));
@@ -128,9 +133,14 @@ app.whenReady().then(async () => {
       };
       receive({ t: 'robots', robots: [{
         key: 'robot', wcId: 1, name: 'Mobile', mode: 'control',
-        tabs: [{ id: 'shell', title: 'Shell', kind: 'terminal', sessionId: 'pty', active: true }]
+        kinds: [{ id: 'terminal', label: 'Terminal', icon: '>_' }],
+        tabs: [{ id: 'shell', title: 'Shell', icon: '🤖', kind: 'terminal', sessionId: 'pty', active: true }]
       }] });
       historyReply([]);
+      assert(document.querySelector('.tabicon').textContent === '🤖', 'Custom terminal emoji is preserved on the shared page');
+      assert(document.querySelector('.tabclose') && document.querySelector('.tabadd'), 'Control mode exposes close and new-tab controls');
+      assert(!document.querySelector('.termbar').textContent.includes('what you type') &&
+        !document.querySelector('.termbar').textContent.includes('ce que vous tapez'), 'Control mode does not display the redundant typing notice');
       const terminal = window.__terminal;
       window.__sent = [];
       const old = '\\x1b[2J\\x1b[H' + 'x'.repeat(79) + 'OLD\\x1b[6n\\x1b[c';
@@ -184,11 +194,16 @@ app.whenReady().then(async () => {
       assert(scroll.scrollHeight > scroll.clientHeight, 'Large PC terminal remains vertically scrollable');
       assert(scroll.scrollWidth > scroll.clientWidth, 'Wide PC terminal remains horizontally scrollable');
       assert(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 2, 'The bottom of the terminal is visible');
-      assert(terminal.options.fontSize === 14, 'Mirror uses readable text instead of shrinking the desktop into the phone');
+      assert(terminal.options.fontSize === 12, 'Mirror starts with compact text');
       document.querySelector('.termbar button:first-of-type').click();
-      assert(terminal.options.fontSize === 13, 'Text size can be reduced');
+      assert(terminal.options.fontSize === 11.5, 'Font changes use small increments');
+      for (let i = 0; i < 40; i++) document.querySelector('.termbar button:first-of-type').click();
+      assert(terminal.options.fontSize === 4 && localStorage.getItem('rc-font') === '4', 'Text can be reduced to 4px and the choice is saved');
+      for (let i = 0; i < 40; i++) document.querySelector('.termbar button:nth-of-type(2)').click();
+      assert(terminal.options.fontSize === 18, 'Text enlargement is capped at 18px');
       document.querySelector('.termbar button:nth-of-type(3)').click();
-      assert(terminal.options.fontSize >= 12, 'Fit never makes mirror text unreadably small');
+      assert(terminal.options.fontSize < 12 && terminal.options.fontSize >= 4, 'Fit shrinks wide PC terminals to the phone width');
+      assert(localStorage.getItem('rc-font') === 'auto', 'Automatic fitting is saved separately from manual font sizes');
       const input = document.querySelector('.inputbar input');
       input.focus();
       window.__viewport.height = 340;
@@ -327,6 +342,91 @@ app.whenReady().then(async () => {
         'History loading errors are displayed explicitly');
       assert(document.querySelectorAll('.speech-history .speech-entry').length === 205,
         'Remote history errors preserve already loaded messages');
+      const editableRobot = {
+        key: 'manage', wcId: 1, name: 'Manage', mode: 'control', tabs: [],
+        kinds: [{ id: 'terminal', label: 'Terminal', icon: '>_' }],
+        models: [{ id: 'preset-tab-copilot', name: 'GitHub Copilot CLI', kind: 'terminal', icon: '>_' }]
+      };
+      receive({ t: 'robots', robots: [editableRobot] });
+      location.hash = '#/r/manage';
+      await frames();
+      const add = document.querySelector('.tabadd');
+      assert(add, 'A new tab can be added even after the last tab was closed');
+      add.value = 'terminal';
+      add.dispatchEvent(new Event('change'));
+      const createReq = window.__sent.findLast((m) => m.t === 'action');
+      assert(createReq.action === 'tab:create' && createReq.tabId === '' && createReq.args.robotKey === 'manage' &&
+        createReq.args.kind === 'terminal', 'Creating tabs targets the selected robot and kind');
+      receive({ t: 'robots', robots: [{ ...editableRobot, tabs: [{ id: 'created', kind: 'browser', title: 'Web', icon: '🌐' }] }] });
+      receive({ t: 'actionResult', req: createReq.req, result: { tabId: 'created' } });
+      await frames();
+      assert(location.hash === '#/r/manage/created', 'The newly created tab is opened on the shared page');
+      const modelSelect = document.querySelector('.tabadd');
+      assert([...modelSelect.options].some((option) => option.textContent.includes('GitHub Copilot CLI')), 'Available templates appear in the new-tab menu');
+      modelSelect.value = 'model:0';
+      modelSelect.dispatchEvent(new Event('change'));
+      const modelReq = window.__sent.findLast((m) => m.t === 'action');
+      assert(modelReq.action === 'tab:create' && modelReq.args.modelId === 'preset-tab-copilot' &&
+        modelReq.args.robotKey === 'manage' && !modelReq.args.kind, 'Template selection sends the saved template identifier');
+      receive({ t: 'actionResult', req: modelReq.req, result: { error: 'Template unavailable' } });
+      await frames();
+      const toolImage = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8" fill="red"/></svg>');
+      receive({ t: 'robots', robots: [{ ...editableRobot, tabs: [{ id: 'created', kind: 'browser', title: 'Web', iconImage: toolImage }] }] });
+      const toolIcon = document.querySelector('.tabicon img');
+      const iconDeadline = Date.now() + 3000;
+      while (toolIcon && !toolIcon.complete) {
+        if (Date.now() > iconDeadline) throw new Error('Shared tool icon did not load');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert(toolIcon && toolIcon.naturalWidth > 0 && toolIcon.getBoundingClientRect().width === 20,
+        'Tool/model icons are rendered as visible self-contained SVG images');
+      const browserSnap = { browser: { url: location.origin + '/test-browser.html' }, actions: [{ id: 'shot', label: 'Capture', read: true }] };
+      receive({ t: 'snapshot', wcId: 1, tabId: 'created', snap: browserSnap });
+      // La page tourne sur le PC (localhost compris) : le téléphone demande une diffusion à la taille de son écran
+      await frames();
+      const castReq = window.__sent.findLast((m) => m.t === 'cast');
+      assert(castReq && castReq.tabId === 'created' && castReq.width > 0 && castReq.height > 0 && castReq.mobile === true,
+        'Browser tabs stream the PC page at the phone screen size');
+      assert(!document.querySelector('iframe'), 'Browser tabs no longer embed the URL on the phone');
+      receive({ t: 'castStart', tabId: 'created', control: true });
+      const canvas = document.createElement('canvas');
+      canvas.width = castReq.width; canvas.height = castReq.height;
+      const jpeg = canvas.toDataURL('image/jpeg').split(',')[1];
+      const acks = () => window.__sent.filter((m) => m.t === 'castAck').length;
+      receive({ t: 'castFrame', tabId: 'created', data: jpeg, w: castReq.width, h: castReq.height, n: 1 });
+      const castImg = document.querySelector('.browserimg');
+      const frameDeadline = Date.now() + 3000;
+      while (!acks()) {
+        if (Date.now() > frameDeadline) throw new Error('Browser frames are not acknowledged');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert(castImg.src.startsWith('data:image/jpeg') && document.querySelector('.browserstatus').hidden, 'Browser frames are displayed');
+      const ir = castImg.getBoundingClientRect();
+      for (const type of ['pointerdown', 'pointerup']) {
+        castImg.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: ir.left + 10, clientY: ir.top + 20, pointerId: 1 }));
+      }
+      const touches = window.__sent.filter((m) => m.t === 'castInput' && m.ev.type === 'touch');
+      assert(touches.length === 2 && touches[0].ev.phase === 'down' && touches[1].ev.phase === 'up' &&
+        Math.abs(touches[0].ev.x - 10) <= 1 && Math.abs(touches[0].ev.y - 20) <= 1, 'Taps are sent to the PC page in page coordinates');
+      receive({ t: 'snapshot', wcId: 1, tabId: 'created', snap: browserSnap });
+      assert(document.querySelector('.browserimg') === castImg, 'Periodic browser snapshots do not recreate the page');
+      const address = document.querySelector('.browserbar input');
+      address.value = 'javascript:alert(1)';
+      address.closest('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      assert(!window.__sent.some((m) => m.t === 'castInput' && m.ev.type === 'url'), 'Browser navigation rejects executable URL schemes');
+      address.value = 'localhost:5173/app';
+      address.closest('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      assert(window.__sent.findLast((m) => m.t === 'castInput').ev.url === 'http://localhost:5173/app', 'Local addresses are opened on the PC itself');
+      const originalConfirm = window.confirm;
+      window.confirm = () => true;
+      document.querySelector('.tabclose').click();
+      const closeReq = window.__sent.findLast((m) => m.t === 'action');
+      assert(closeReq.action === 'tab:close' && closeReq.tabId === 'created', 'Closing targets the selected desktop tab');
+      receive({ t: 'actionResult', req: closeReq.req, result: {} });
+      await frames();
+      window.confirm = originalConfirm;
+      receive({ t: 'robots', robots: [{ ...editableRobot, mode: 'read', tabs: [{ id: 'created', kind: 'browser', title: 'Web' }] }] });
+      assert(!document.querySelector('.tabclose') && !document.querySelector('.tabadd'), 'Read-only sharing does not expose tab management');
       location.hash = '';
       await frames();
       receive({ t: 'robots', robots: [shared('renamed', { root: 'a', name: 'Renamed', svg: '<svg><circle id="updated-bot" r="10"/></svg>' })] });

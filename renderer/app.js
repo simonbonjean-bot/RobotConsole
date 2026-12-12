@@ -72,6 +72,7 @@
       icon: sp.icon || undefined,
       sound: sp.sound || undefined,
       voice: sp.voice === true || undefined,
+      mic: sp.mic === true || undefined,
       voiceName: sp.voiceName || undefined,
       remote: sp.remote && sp.remote !== 'off' ? sp.remote : undefined,
       rid: sp.rid,
@@ -97,7 +98,7 @@
     }
     // En-tête de la zone : robot en pied, la tête à sa place habituelle et le corps qui dépasse
     // sur l'onglet courant (réglage « Corps du robot dans la zone »)
-    const full = Robot.generate(space.seed, { legs: true, traits: space.traits, context: { tabKind: space.activeTab?.kind } });
+    const full = Robot.generate(space.seed, { legs: true, mic: space.mic === true, traits: space.traits, context: { tabKind: space.activeTab?.kind } });
     const withBody = Settings.data.robotBodyInZone !== false;
     space.robotEl.innerHTML = withBody ? full.svg : b.svg;
     space.robotEl.classList.toggle('with-body', withBody);
@@ -109,7 +110,8 @@
     space.robotEl.style.setProperty('--blink-delay', `-${b.blinkDelay}s`);
     space.crewFace.innerHTML = '';
     space.crewFace.classList.toggle('has-tool', b.tool !== 'none');
-    const svg = space.asleep ? Robot.generate(space.seed, { traits: { ...(space.traits || {}), eyes: 'sleepy' }, context: { tabKind: space.activeTab?.kind } }).svg : b.svg;
+    const svg = space.asleep ? Robot.generate(space.seed, { mic: space.mic === true, traits: { ...(space.traits || {}), eyes: 'sleepy' }, context: { tabKind: space.activeTab?.kind } }).svg : b.svg;
+    space.micBtn?.classList.toggle('armed', space.mic === true);
     const mini = h('div', 'robot', svg);
     mini.style.setProperty('--blink-delay', `-${b.blinkDelay}s`);
     space.crewFace.appendChild(mini);
@@ -127,7 +129,7 @@
 
   // Robot d'un espace : graine + réglages de l'atelier (+ outil « auto » selon l'onglet actif)
   function botFor(space) {
-    return Robot.generate(space.seed, { traits: space.traits, context: { tabKind: space.activeTab?.kind } });
+    return Robot.generate(space.seed, { mic: space.mic === true, traits: space.traits, context: { tabKind: space.activeTab?.kind } });
   }
 
   function spaceStudio(space) {
@@ -260,6 +262,24 @@
     } catch (error) { api.speechResult(id, error.message); }
   });
 
+  api.onRobotRenameTab((id, rid, session, title) => {
+    try {
+      const space = spaces.find((sp) => sp.rid === rid);
+      const tab = space?.tabs.find((t) => t.kind === 'terminal' && t.ptyId === session);
+      if (!tab) throw new Error('Onglet déplacé ou fermé : réessayez la commande.');
+      setTabTitle(tab, title);
+      api.speechResult(id);
+    } catch (error) { api.speechResult(id, error.message); }
+  });
+
+  api.onRobotAction(async (id, rid, action) => {
+    try {
+      const space = spaces.find((sp) => sp.rid === rid);
+      if (!space) throw new Error('Robot déplacé ou fermé : réessayez la commande.');
+      api.speechResult(id, undefined, await RobotActions.apply(space, action));
+    } catch (error) { api.speechResult(id, error.message); }
+  });
+
   function speechTab(target) {
     if (!target) return null;
     for (const space of spaces) {
@@ -373,7 +393,8 @@
   // ---------- Son de fin d'activité ----------
   // Le robot est « actif » tant que ses onglets produisent de la sortie. Après quelques secondes de silence,
   // il joue son son. L'écho de la frappe et les sorties trop brèves (invite, complétion) sont ignorés.
-  const MIN_ACTIVITY_MS = 1000;
+  const MIN_ACTIVITY_MS = 3000;
+  const ACTIVITY_NOTICE_COOLDOWN_MS = 60000;
   function trackActivity(space) {
     if (!space.sound) return;
     const now = Date.now();
@@ -390,6 +411,9 @@
     space.activeSince = null;
     if (!space.sound || !since || !spaces.includes(space)) return;
     if (space.lastOutput - since < MIN_ACTIVITY_MS) return;
+    const now = Date.now();
+    if (space.lastActivityNotice != null && now - space.lastActivityNotice < ACTIVITY_NOTICE_COOLDOWN_MS) return;
+    space.lastActivityNotice = now;
     playSound(space.sound.id);
     wave(space);
     if (!space.parked && space.screenId === activeScreenId) say(space, 'J\'ai fini !', 2200);
@@ -422,7 +446,12 @@
     const robots = spaces.filter((sp) => sp.remote !== 'off').map((sp) => ({
       key: sp.rid, name: sp.name, svg: sp.bot.svg, body: sp.emptyRobot?.innerHTML || undefined, mode: sp.remote, color: sp.bot.color || undefined,
       workspace: ctx.ws ? { root: ctx.ws.root, name: ctx.ws.name, svg: ctx.wsBot?.svg } : null,
-      tabs: sp.tabs.map((t) => ({ id: t.id, kind: t.kind, title: t.title, icon: (KIND_INFO[t.kind]?.icon || '').replace(/<[^>]*>/g, ''), sessionId: t.kind === 'terminal' ? t.ptyId || undefined : undefined, exited: t.exited || undefined, active: t === sp.activeTab || undefined })),
+      kinds: Object.entries(KIND_INFO).filter(([id]) => TabKinds[id]).map(([id, info]) => ({ id, label: tr(info.label), icon: id === 'terminal' ? '>_' : info.icon, needsRoot: ['explorer', 'tests', 'docker', 'services', 'prisma', 'graphify'].includes(id), needsFile: id === 'editor' })),
+      models: TabModels.all('tab').filter((m) => Object.hasOwn(KIND_INFO, m.kind || 'terminal') && TabKinds[m.kind || 'terminal']).map((m) => {
+        const spec = TabModels.specFor(m);
+        return { id: m.id, name: m.name, kind: spec.kind, fromWs: !!m.fromWs, ...remoteIcon(m.icon, spec.kind), needsRoot: ['explorer', 'tests', 'docker', 'services', 'prisma', 'graphify'].includes(spec.kind) && !spec.root, needsFile: spec.kind === 'editor' && !spec.file };
+      }),
+      tabs: sp.tabs.map((t) => ({ id: t.id, kind: t.kind, title: t.title, ...remoteIcon(t.icon || t.model?.icon, t.kind), sessionId: t.kind === 'terminal' ? t.ptyId || undefined : undefined, exited: t.exited || undefined, active: t === sp.activeTab || undefined })),
     }));
     const json = JSON.stringify(robots);
     if (!force && json === lastPublished) return;
@@ -438,6 +467,17 @@
   refreshRemoteState();
   const findTab = (id) => { for (const sp of spaces) for (const t of sp.tabs) if (t.id === id) return t; return null; };
   const remoteTimers = new Map(); // tabId -> minuteur d'aperçu
+  function remoteIcon(icon, kind) {
+    const fallback = kind === 'terminal' ? '>_' : KIND_INFO[kind]?.icon || '•';
+    if (!icon) return { icon: fallback };
+    if (!icon.startsWith('tool:')) return { icon };
+    const tool = ToolIcons.get(icon.slice(5));
+    if (!tool) return { icon: fallback };
+    if (tool.emoji) return { icon: tool.emoji };
+    if (tool.src) return { icon: fallback, iconFile: tool.src };
+    const svg = ToolIcons.html(icon.slice(5)).replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    return { icon: fallback, iconImage: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` };
+  }
   async function sendSnapshot(tabId) {
     const tab = findTab(tabId);
     if (!tab || tab.space.remote === 'off') return;
@@ -468,16 +508,118 @@
   api.onRemoteAction(async (reqId, tabId, action, args) => {
     const tab = findTab(tabId);
     let result;
+    if (action === 'tab:create') {
+      const space = spaces.find((sp) => sp.rid === args?.robotKey);
+      try {
+        if (!space || space.remote !== 'control') result = { error: 'Robot en lecture seule' };
+        else {
+          const model = args.modelId ? TabModels.all('tab').find((m) => m.id === args.modelId && !!m.fromWs === !!args.fromWs) : null;
+          const spec = model ? TabModels.specFor(model) : { kind: args.kind };
+          const root = spec.root || (typeof args.root === 'string' ? args.root.trim() : ctx.ws?.root);
+          const file = spec.file || (typeof args.file === 'string' ? args.file.trim() : '');
+          if (args.modelId && !model) result = { error: 'Modèle introuvable' };
+          else if (!Object.hasOwn(KIND_INFO, spec.kind) || !TabKinds[spec.kind]) result = { error: 'Type d’onglet inconnu' };
+          else if (['explorer', 'tests', 'docker', 'services', 'prisma', 'graphify'].includes(spec.kind) && !root) result = { error: 'Dossier du projet requis' };
+          else if (spec.kind === 'editor' && !file) result = { error: 'Fichier requis' };
+          else {
+            const opened = await openKind(space, spec.kind, { ...spec, root, ...(file ? { file } : {}), ...(model ? { title: model.name } : {}) });
+            result = opened ? { tabId: opened.id } : { error: 'Ouverture annulée' };
+          }
+        }
+      } catch (e) { result = { error: String(e.message || e) }; }
+      result.error = tr(result.error);
+      publishRemote(true);
+      api.remoteActionResult(reqId, result);
+      return;
+    }
+    // Nom et apparence d'un robot (ouvert en contrôle) depuis le téléphone
+    if (action === 'robot:rename' || action === 'robot:looks' || action === 'robot:look') {
+      const space = spaces.find((sp) => sp.rid === args?.robotKey);
+      if (!space || space.remote !== 'control') result = { error: 'Robot en lecture seule' };
+      else if (action === 'robot:rename') {
+        const v = typeof args.name === 'string' ? args.name.trim().slice(0, 60) : '';
+        space.customName = !!v;
+        space.name = v || space.bot.name;
+        space.nameEl.textContent = space.name;
+        space.crewName.textContent = space.name;
+        renderCrew();
+        save();
+        result = { name: space.name };
+      } else {
+        // L'icône choisie à la main est conservée quand on change de robot (comme dans l'atelier du PC)
+        const kept = space.traits && 'tool' in space.traits ? { tool: space.traits.tool } : null;
+        if (action === 'robot:looks') {
+          const seeds = [space.seed, ...Array.from({ length: 11 }, () => Robot.randomSeed())];
+          result = { looks: seeds.map((seed, i) => {
+            const bot = Robot.generate(seed, { legs: true, traits: i === 0 ? space.traits : kept });
+            return { seed, name: bot.name, svg: bot.svg, current: i === 0 || undefined };
+          }) };
+        } else {
+          const seed = Number(args.seed);
+          if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) result = { error: 'Apparence invalide' };
+          else {
+            if (seed !== space.seed) {
+              space.seed = seed;
+              space.traits = kept;
+              space.bot = botFor(space);
+              applyBot(space);
+              renderCrew();
+              wave(space);
+              say(space, `Salut, je suis ${space.bot.name} !`);
+              save();
+            }
+            result = { name: space.name };
+          }
+        }
+      }
+      result.error = tr(result.error);
+      publishRemote(true);
+      api.remoteActionResult(reqId, result);
+      return;
+    }
     const readOk = tab && tab.space.remote === 'read' && (kindOf(tab).remoteReadActions || []).includes(action);
     if (!tab || (tab.space.remote !== 'control' && !readOk)) result = { error: 'Robot en lecture seule' };
     else if (action === 'activate') { activateTab(tab, true); result = {}; }
+    else if (action === 'tab:close') {
+      try {
+        await closeTab(tab);
+        result = tab.disposed ? {} : { error: 'Fermeture annulée' };
+      } catch (e) { result = { error: String(e.message || e) }; }
+      publishRemote(true);
+    }
+    else if (action === 'tab:rename') {
+      setTabTitle(tab, typeof args?.title === 'string' ? args.title.trim().slice(0, 120) : '');
+      result = {};
+      publishRemote(true);
+    }
+    else if (action === 'tab:icon') {
+      const icon = typeof args?.icon === 'string' ? args.icon.trim() : '';
+      if (icon.length > 16 || icon.startsWith('tool:')) result = { error: 'Icône invalide' };
+      else {
+        tab.icon = icon || null;
+        const el = tab.el.querySelector('.tab-icon');
+        if (el) el.innerHTML = tabIconHtml(tab);
+        renderCrewTabs(tab.space);
+        save();
+        result = {};
+        publishRemote(true);
+      }
+    }
+    else if (action === 'tab:move') {
+      // Seulement vers une zone ouverte en contrôle à distance : le téléphone ne voit pas les autres
+      const target = spaces.find((sp) => sp.rid === args?.robotKey);
+      if (!target || target.remote !== 'control') result = { error: 'Zone introuvable ou en lecture seule' };
+      else if (target === tab.space) result = {};
+      else { moveTab(tab, target); result = {}; }
+      publishRemote(true);
+    }
     else if (!kindOf(tab).remoteAction) result = { error: 'Action non disponible' };
     else {
       try { mountTab(tab); result = (await kindOf(tab).remoteAction(tab, action, args || {})) || {}; } catch (e) { result = { error: String(e.message || e) }; }
     }
     if (result) { result.error = tr(result.error); result.toast = tr(result.toast); }
     api.remoteActionResult(reqId, result);
-    if (tab?.kind !== 'terminal') setTimeout(() => sendSnapshot(tabId), 150);
+    if (tab && !tab.disposed && tab.kind !== 'terminal') setTimeout(() => sendSnapshot(tabId), 150);
   });
 
   function wave(space) {
@@ -496,6 +638,7 @@
   }
 
   function renderWorkspace() {
+    Navigation.refreshWorkspaces();
     document.body.classList.toggle('secondary-window', !!ctx.winId && ctx.winId !== 'main');
     wsBadge.innerHTML = '';
     if (ctx.ws) {
@@ -519,13 +662,13 @@
     }
   }
 
-  async function workspaceMenu() {
-    const recentItems = ctx.recent.filter((r) => !ctx.ws || Platform.pathKey(r.root) !== Platform.pathKey(ctx.ws.root)).map((r) => ({
+  async function workspaceMenu(anchor, currentOnly = false) {
+    const recentItems = currentOnly ? [] : ctx.recent.filter((r) => !ctx.ws || Platform.pathKey(r.root) !== Platform.pathKey(ctx.ws.root)).map((r) => ({
       label: r.name, hint: r.root.length > 40 ? '…' + r.root.slice(-38) : r.root, icon: '◆', action: () => api.openWorkspace(r.root),
     }));
     const items = [];
     try {
-      const opened = await api.listOpenWorkspaces();
+      const opened = currentOnly ? [] : await api.listOpenWorkspaces();
       if (opened.length) {
         items.push({ title: 'Workspaces ouverts' });
         for (const workspace of opened) {
@@ -559,7 +702,7 @@
     if (recentItems.length) items.push({ label: 'Workspaces récents', icon: '🕘', submenu: recentItems });
     if (ctx.ws) items.push({ label: 'Fenêtre sans workspace', icon: '🗗', action: () => api.newWindow() });
     if (ctx.ws) { items.push('-'); items.push({ label: 'Fermer le workspace', icon: '✕', danger: true, action: () => api.closeWorkspace() }); }
-    UI.menu(items, wsBadge);
+    UI.menu(items, anchor?.getBoundingClientRect ? anchor : wsBadge);
   }
 
   async function pickWorkspace() {
@@ -594,6 +737,7 @@
       icon: opts.icon || null, // icône de la zone (modèle de zone ou choix manuel)
       sound: opts.sound || null, // son joué quand le robot a fini de travailler : { id, delay }
       voice: opts.voice === true,
+      mic: opts.mic === true, // micro actif : le robot porte son équipement et peut être dicté
       voiceName: typeof opts.voiceName === 'string' ? opts.voiceName : '',
       remote: ['read', 'control'].includes(opts.remote) ? opts.remote : 'off', // accès depuis un téléphone / une tablette
       rid: /^[a-z0-9]{6,16}$/.test(opts.rid || '') && !spaces.some((x) => x.rid === opts.rid) ? opts.rid : Math.random().toString(36).slice(2, 10), // identifiant stable (lien / QR code du robot)
@@ -610,9 +754,9 @@
     const nameEl = h('div', 'space-name');
     nameEl.title = 'Double-clic pour renommer · glisser pour déplacer';
     const soundEl = h('button', 'space-sound hidden', '🔔');
-    soundEl.addEventListener('click', (e) => { e.stopPropagation(); showRobotPicker(space, robotEl, 'sound'); });
+    soundEl.addEventListener('click', (e) => { e.stopPropagation(); openRobotModal(space, 'edit', 'sound'); });
     const remoteEl = h('button', 'space-remote hidden', '📡');
-    remoteEl.addEventListener('click', (e) => { e.stopPropagation(); showRobotPicker(space, robotEl, 'share'); });
+    remoteEl.addEventListener('click', (e) => { e.stopPropagation(); openRobotModal(space, 'edit', 'share'); });
     const tabsEl = h('div', 'tabs');
     // Barre d'onglets défilante : flèches + liste quand les onglets débordent
     const tabsWrap = h('div', 'tabs-wrap');
@@ -624,11 +768,11 @@
     tabsList.title = 'Tous les onglets';
     tabsWrap.append(scrollL, tabsEl, scrollR, tabsList);
     const addWrap = h('div', 'add-tab');
-    const addBtn = h('button', 'icon-btn', '＋');
+    const addBtn = h('button', 'icon-btn robot-action-btn', UI.robotActionIcon('add'));
     shortcutTitle(addBtn, 'Nouveau terminal', 'tabNew');
     const addMenuBtn = h('button', 'icon-btn', '▼');
     addMenuBtn.title = 'Ajouter un onglet : terminal, explorateur, tests, Docker, services, Graphify…';
-    const modelsBtn = h('button', 'icon-btn space-models-btn', '🧩');
+    const modelsBtn = h('button', 'icon-btn robot-action-btn space-models-btn', UI.robotActionIcon('model'));
     modelsBtn.title = 'Ouvrir un modèle d\'onglet dans cet espace';
     modelsBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -641,7 +785,7 @@
       ], modelsBtn);
     });
     addWrap.append(addBtn, addMenuBtn, modelsBtn);
-    const promptBtn = h('button', 'icon-btn space-prompt-btn', '✎');
+    const promptBtn = h('button', 'icon-btn robot-action-btn space-prompt-btn', UI.robotActionIcon('rename'));
     shortcutTitle(promptBtn, 'Rédiger un prompt', 'prompt');
     promptBtn.setAttribute('aria-label', 'Rédiger un prompt');
     promptBtn.disabled = true;
@@ -651,13 +795,19 @@
       mountTab(tab);
       PromptEditor.open(tab);
     });
-    const parkBtn = h('button', 'icon-btn', '⤓');
+    // Micro : dictée dans n'importe quel type d'onglet (terminal → éditeur de prompt avec le robot)
+    const micBtn = h('button', 'icon-btn robot-action-btn space-mic-btn', UI.robotActionIcon('mic'));
+    shortcutTitle(micBtn, 'Parler au robot', 'voice');
+    micBtn.setAttribute('aria-label', 'Parler au robot');
+    micBtn.addEventListener('mousedown', (e) => e.preventDefault());
+    micBtn.addEventListener('click', () => { setActiveSpace(space, false); giveMic(space); voiceFor(space.activeTab, space); });
+    const parkBtn = h('button', 'icon-btn robot-action-btn space-park-btn', UI.robotActionIcon('sleep'));
     parkBtn.title = 'Ranger l\'espace : le robot attend en haut, les terminaux continuent';
-    const maxBtn = h('button', 'icon-btn', '⤢');
+    const maxBtn = h('button', 'icon-btn robot-action-btn', UI.robotActionIcon('expand'));
     shortcutTitle(maxBtn, 'Agrandir / restaurer', 'maximize');
-    const closeBtn = h('button', 'icon-btn danger', '✕');
+    const closeBtn = h('button', 'icon-btn robot-action-btn danger', UI.robotActionIcon('close'));
     closeBtn.title = "Fermer l'espace (arrête ses terminaux)";
-    head.append(robotEl, iconEl, nameEl, soundEl, remoteEl, tabsWrap, addWrap, promptBtn, parkBtn, maxBtn, closeBtn);
+    head.append(robotEl, iconEl, nameEl, soundEl, remoteEl, tabsWrap, addWrap, micBtn, promptBtn, parkBtn, maxBtn, closeBtn);
 
     const host = h('div', 'term-host');
     const empty = h('div', 'empty');
@@ -677,7 +827,7 @@
     const crewInfo = h('div', 'crew-info'); // display: contents, sauf pour le style « Étiquettes »
     crewInfo.append(crewName, crewTabs);
     crewItem.append(crewFace, crewIcon, crewInfo);
-    Object.assign(space, { el, head, robotEl, iconEl, crewIcon, nameEl, soundEl, remoteEl, tabsEl, tabsWrap, host, empty, emptyRobot, emptyKinds, emptyModels, promptBtn, crewEl: crewItem, crewFace, crewTabs, crewName });
+    Object.assign(space, { micBtn, el, head, robotEl, iconEl, crewIcon, nameEl, soundEl, remoteEl, tabsEl, tabsWrap, host, empty, emptyRobot, emptyKinds, emptyModels, promptBtn, crewEl: crewItem, crewFace, crewTabs, crewName });
     applyBot(space);
     applyIcon(space);
     updateSoundBadge(space);
@@ -696,7 +846,7 @@
 
     el.addEventListener('mousedown', () => setActiveSpace(space, false), true);
     el.addEventListener('focusin', () => setActiveSpace(space, false));
-    robotEl.addEventListener('click', (e) => { e.stopPropagation(); showRobotPicker(space, robotEl); });
+    robotEl.addEventListener('click', (e) => { e.stopPropagation(); openRobotModal(space, 'edit'); });
     nameEl.addEventListener('dblclick', () => renameSpace(space));
     iconEl.addEventListener('click', (e) => { e.stopPropagation(); chooseSpaceIcon(space, iconEl); });
     head.addEventListener('contextmenu', (e) => {
@@ -794,9 +944,9 @@
 
   function spaceMenuItems(space) {
     return [
-      { title: space.name },
+      { title: I18n.t('Zone « {0} »', space.name) },
       { label: 'Renommer…', icon: '✎', action: () => renameSpace(space) },
-      { label: 'Changer de robot…', icon: '🤖', action: () => showRobotPicker(space, space.robotEl) },
+      { label: 'Changer de robot…', icon: '🤖', action: () => openRobotModal(space, 'edit') },
       { label: space.icon ? 'Changer l\'icône…' : 'Ajouter une icône…', icon: space.icon ? TabModels.iconHtml(space.icon) : '🏷', action: () => chooseSpaceIcon(space, space.icon ? space.iconEl : space.nameEl) },
       { label: 'Personnaliser le robot (atelier)…', icon: '🛠', action: () => spaceStudio(space) },
       { label: 'Historique des paroles', icon: '💬', action: () => speechHistory(space) },
@@ -812,8 +962,8 @@
         { label: 'Nouvel écran', icon: '＋', action: () => { const sc = { id: `sc${++screenSeq}-${Date.now().toString(36)}`, name: `Écran ${screens.length + 1}`, tree: null, maximizedId: null }; screens.push(sc); moveSpaceToScreen(space, sc.id); switchScreen(sc.id); } },
       ] },
       '-',
-      space.parked ? { label: 'Ressortir l\'espace', icon: '⤒', action: () => unparkSpace(space) } : { label: 'Ranger l\'espace', icon: '⤓', action: () => parkSpace(space) },
-      { label: space.asleep ? 'Réveiller le robot' : 'Endormir le robot (barre des robots)', icon: '💤', hint: 'double-clic', action: () => toggleSleep(space) },
+      space.parked ? { label: 'Ressortir l\'espace', icon: UI.robotActionIcon('wake'), action: () => unparkSpace(space) } : { label: 'Ranger l\'espace', icon: UI.robotActionIcon('sleep'), action: () => parkSpace(space) },
+      { label: space.asleep ? 'Réveiller le robot' : 'Endormir le robot (barre des robots)', icon: UI.robotActionIcon(space.asleep ? 'wake' : 'sleep'), hint: 'double-clic', action: () => toggleSleep(space) },
       !space.parked && { label: maximized === space ? 'Restaurer' : 'Agrandir', icon: '⤢', hint: shortcutHint('maximize'), action: () => toggleMaximize(space) },
       !space.parked && { label: 'Ancrer', icon: '⊞', submenu: ['left', 'right', 'top', 'bottom'].map((side) => ({ label: { left: 'Tout à gauche', right: 'Tout à droite', top: 'Tout en haut', bottom: 'Tout en bas' }[side], action: () => { Layout.dock(space.id, null, side); renderLayout(); save(); } })) },
       '-',
@@ -878,7 +1028,7 @@
   function receiveSpaces(state) {
     let last = null;
     for (const ss of state.spaces || []) {
-      const sp = createSpace({ seed: ss.seed, name: ss.name, traits: ss.traits, icon: ss.icon, sound: ss.sound, voice: ss.voice, voiceName: ss.voiceName, remote: ss.remote, rid: ss.rid, asleep: ss.asleep, screenId: activeScreenId });
+      const sp = createSpace({ seed: ss.seed, name: ss.name, traits: ss.traits, icon: ss.icon, sound: ss.sound, voice: ss.voice, mic: ss.mic, voiceName: ss.voiceName, remote: ss.remote, rid: ss.rid, asleep: ss.asleep, screenId: activeScreenId });
       for (const t of ss.tabs || []) { const { title, ...spec } = t; openTab(sp, { kind: 'terminal', ...spec }, { title }); }
       const at = sp.tabs[ss.activeTab] || sp.tabs[0];
       if (at) activateTab(at, false);
@@ -1044,7 +1194,7 @@
   function screenMenu(sc) {
     const i = screens.indexOf(sc);
     return [
-      { title: sc.name },
+      { title: I18n.t('Écran « {0} »', sc.name) },
       { label: 'Afficher', icon: '▣', hint: shortcutHint(`screen${i + 1}`), disabled: sc.id === activeScreenId, action: () => switchScreen(sc.id) },
       { label: 'Renommer…', icon: '✎', action: async () => { const v = await UI.prompt('Nom de l\'écran', sc.name); if (v) { sc.name = v; renderCrew(); save(); } } },
       { label: sc.folded ? 'Déplier dans la barre' : 'Plier dans la barre', icon: sc.folded ? '▸' : '◂', action: () => toggleFoldScreen(sc) },
@@ -1117,6 +1267,7 @@
 
   let dragScreen = null;
   function renderCrew() {
+    Navigation.refresh();
     applyScreenColor();
     const keepScroll = crewEl.scrollLeft;
     crewEl.innerHTML = '';
@@ -1402,6 +1553,7 @@
   }
 
   function renderLayout() {
+    Navigation.refresh();
     // S'assure que tous les espaces visibles sont dans l'arbre
     for (const s of visibleSpaces()) if (!Layout.has(s.id)) Layout.add(s.id);
     for (const id of Layout.leaves()) if (!byId(id) || byId(id).parked || byId(id).screenId !== activeScreenId) Layout.remove(id);
@@ -1417,6 +1569,10 @@
 
   Layout.init(spacesEl, {
     getSpace: byId,
+    // Onglet glissé sur une barre d'onglets recouverte par la couche d'ancrage (bords de la fenêtre, boussole)
+    tabBarOver: (e) => { const s = dragTab && tabBarAt(e.clientX, e.clientY); if (s) tabBarOver(s, e); return !!s; },
+    leaveTabBar: () => { if (dragTab) clearTabDropMarks(); },
+    tabBarDrop: (e) => { const s = dragTab && tabBarAt(e.clientX, e.clientY); if (s) tabBarDrop(s, e); return !!s; },
     onChange: (rerender) => { if (rerender) renderLayout(); save(); },
     onDrop: (z) => {
       document.body.classList.remove('dragging-space', 'dragging-tab');
@@ -1428,7 +1584,7 @@
         const target = byId(z.targetId);
         if (z.side === 'center' && target) return moveTab(t, target);
         if (maximized) maximized = null;
-        const ns = createSpace();
+        const ns = createSpace(z.seed != null ? { seed: z.seed } : {});
         Layout.dock(ns.id, z.targetId, z.side);
         renderLayout();
         renderCrew();
@@ -1608,7 +1764,7 @@
   // pour qu'on ne confonde jamais les deux.
   const robotPicker = h('div', 'menu robot-picker hidden');
   document.body.appendChild(robotPicker);
-  document.addEventListener('mousedown', (e) => { if (!e.target.closest?.('.robot-picker, .dlg-overlay')) robotPicker.classList.add('hidden'); });
+  document.addEventListener('mousedown', (e) => { if (!e.target.closest?.('.robot-picker, .dlg-overlay, .rm-card')) robotPicker.classList.add('hidden'); });
   robotPicker.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); robotPicker.classList.add('hidden'); } });
 
   let toolCat = '';
@@ -1670,7 +1826,9 @@
     const xSound = h('button', 'rp-xbtn');
     const xShare = h('button', 'rp-xbtn');
     const xVoice = h('button', 'rp-xbtn rp-voice-button');
-    extra.append(xSound, xShare, xVoice);
+    const xMic = h('button', 'rp-xbtn rp-mic-button');
+    extra.append(xSound, xShare, xVoice, xMic);
+    xMic.addEventListener('click', () => { giveMic(space, space.mic !== true); renderExtra(); });
     xSound.addEventListener('click', () => setPane('sound'));
     xShare.addEventListener('click', () => setPane('share'));
     xVoice.addEventListener('click', () => setPane('voice'));
@@ -1680,6 +1838,9 @@
       xShare.innerHTML = '<span class="rp-x-ico">📡</span><span class="rp-x-txt"><b>Partage</b><small></small></span>';
       xShare.querySelector('small').textContent = { off: 'Fermé', read: 'Lecture seule', control: 'Contrôle' }[space.remote] + (space.remote !== 'off' && !remoteOn ? ' · serveur arrêté' : '');
       xVoice.innerHTML = '<span class="rp-x-ico">🔊</span><span class="rp-x-txt"><b>Voix</b><small></small></span>';
+      xMic.innerHTML = '<span class="rp-x-ico">🎙</span><span class="rp-x-txt"><b>Micro</b><small></small></span>';
+      xMic.querySelector('small').textContent = space.mic ? 'Actif : le robot écoute' : 'Inactif';
+      xMic.classList.toggle('on', space.mic === true);
       xVoice.querySelector('small').textContent = space.voice ? (Settings.data.robotVoice ? 'Autorisée' : 'Désactivée globalement') : 'Non autorisée';
     };
 
@@ -2052,9 +2213,111 @@
 
     robotPicker.classList.remove('hidden');
     refreshHistory();
+    if (!anchor) return; // affiché dans la modale du robot : pas de positionnement
     const r = anchor.getBoundingClientRect();
     robotPicker.style.left = `${Math.max(6, Math.min(r.left, innerWidth - robotPicker.offsetWidth - 8))}px`;
     robotPicker.style.top = `${Math.max(6, Math.min(r.bottom + 6, innerHeight - robotPicker.offsetHeight - 8))}px`;
+  }
+
+  // ---------- Modale du robot : « Éditer le robot » / « Parler avec le robot » ----------
+  let robotModal = null;
+  function closeRobotModal() {
+    if (!robotModal) return;
+    const modal = robotModal;
+    robotModal = null;
+    modal.observer.disconnect();
+    modal.leaveTalk();
+    robotPicker.classList.add('hidden');
+    robotPicker.classList.remove('in-modal');
+    document.body.appendChild(robotPicker);
+    modal.overlay.remove();
+    if (modal.space.activeTab && !modal.space.activeTab.disposed) kindOf(modal.space.activeTab).focus?.(modal.space.activeTab);
+  }
+  function openRobotModal(space, which = 'edit', pane, options = {}) {
+    UI.closeMenus();
+    closeRobotModal();
+    const overlay = h('div', 'overlay rm-overlay');
+    const card = h('section', 'rm-card');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', space.name);
+    const head = h('div', 'rm-head');
+    const face = h('div', 'robot rm-face');
+    face.innerHTML = Robot.generate(space.seed, { mic: space.mic === true, traits: space.traits, context: { tabKind: space.activeTab?.kind } }).svg;
+    const title = h('div', 'rm-title');
+    title.textContent = space.name;
+    title.setAttribute('data-no-i18n', '');
+    const tabs = h('div', 'rm-tabs');
+    tabs.setAttribute('role', 'tablist');
+    const close = h('button', 'icon-btn rm-close', '✕');
+    close.title = I18n.t('Fermer');
+    close.setAttribute('aria-label', I18n.t('Fermer'));
+    const body = h('div', 'rm-body');
+    const panelEdit = h('div', 'rm-panel rm-edit');
+    const panelTalk = h('div', 'rm-panel rm-talk');
+    body.append(panelEdit, panelTalk);
+    const buttons = {};
+    let talking = null;
+    let switching = false;
+    const modal = { overlay, space, observer: null, leaveTalk() {
+      if (!talking) return;
+      switching = true;
+      PromptEditor.closeFor(talking);
+      switching = false;
+      talking = null;
+    } };
+    const renderTalk = () => {
+      panelTalk.replaceChildren();
+      const tab = space.activeTab?.kind === 'terminal' ? space.activeTab : space.tabs.find((t) => t.kind === 'terminal');
+      if (!tab) {
+        const empty = h('div', 'rm-empty');
+        const msg = h('p', '', 'Pour parler avec ce robot, ouvrez d’abord un terminal : c’est là que sa réponse est envoyée.');
+        const open = h('button', 'tb-btn primary', 'Ouvrir un terminal');
+        open.addEventListener('click', () => { openTab(space); setTimeout(renderTalk, 80); });
+        empty.append(msg, open);
+        panelTalk.appendChild(empty);
+        return;
+      }
+      mountTab(tab);
+      talking = tab;
+      PromptEditor.open(tab, { host: panelTalk, listen: options.listen, onClose: () => { if (!switching) closeRobotModal(); } });
+      options = {};
+    };
+    const select = (id) => {
+      for (const [key, button] of Object.entries(buttons)) {
+        button.setAttribute('aria-selected', String(key === id));
+        button.classList.toggle('active', key === id);
+      }
+      panelEdit.hidden = id !== 'edit';
+      panelTalk.hidden = id !== 'talk';
+      if (id === 'talk') renderTalk(); else modal.leaveTalk();
+    };
+    for (const [id, icon, text] of [['edit', '🎨', 'Éditer le robot'], ['talk', '🎙', 'Parler avec le robot']]) {
+      const button = h('button', 'rm-tab');
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.innerHTML = `<span aria-hidden="true">${icon}</span><span class="rm-tab-label"></span>`;
+      button.querySelector('.rm-tab-label').textContent = I18n.t(text);
+      button.addEventListener('click', () => select(id));
+      buttons[id] = button;
+      tabs.appendChild(button);
+    }
+    head.append(face, title, tabs, close);
+    card.append(head, body);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    robotModal = modal;
+    // La fiche existante (apparence, outil, son, partage, voix) vit dans l'onglet « Éditer »
+    robotPicker.classList.add('in-modal');
+    panelEdit.appendChild(robotPicker);
+    showRobotPicker(space, null, pane);
+    // Toute action qui masquait la fiche (réglages, atelier, ranger, terminé) ferme la modale
+    modal.observer = new MutationObserver(() => { if (robotPicker.classList.contains('hidden') && robotModal === modal) closeRobotModal(); });
+    modal.observer.observe(robotPicker, { attributes: true, attributeFilter: ['class'] });
+    close.addEventListener('click', closeRobotModal);
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeRobotModal(); });
+    overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); closeRobotModal(); } });
+    select(which);
+    (which === 'talk' ? panelTalk : panelEdit).querySelector('textarea, button, input')?.focus();
   }
 
   // ---------- Onglets ----------
@@ -2124,7 +2387,7 @@
     const dot = h('span', 'dot');
     const title = h('span', 'title');
     title.textContent = tab.title;
-    const close = h('button', 'close', '✕');
+    const close = h('button', 'close', UI.robotActionIcon('close'));
     shortcutTitle(close, "Fermer l'onglet", 'tabClose');
     tabEl.append(icon, title, dot, close);
     tabEl.addEventListener('mousedown', (e) => {
@@ -2166,6 +2429,7 @@
   // Icônes des onglets dans la barre des robots, à droite de chaque robot
   const crewLastClick = { tab: null, at: 0 };
   function renderCrewTabs(space) {
+    Navigation.refresh();
     const box = space.crewTabs;
     if (!box) return;
     box.innerHTML = '';
@@ -2249,7 +2513,7 @@
       el.classList.add('dragging');
       setTimeout(() => {
         document.body.classList.add('dragging-tab');
-        Layout.beginDrag(tab.space.id, { mode: 'tab', label: tab.title, icon: tabIconHtml(tab) });
+        Layout.beginDrag(tab.space.id, { mode: 'tab', label: tab.title, icon: tabIconHtml(tab), tabKind: tab.kind });
       }, 0);
     });
     el.addEventListener('dragend', () => {
@@ -2261,7 +2525,7 @@
     });
   }
   function clearTabDropMarks() {
-    document.querySelectorAll('.tab.drop-left, .tab.drop-right, .tabs.drop-end, .crew-item.drop-tab, .drop-new-space').forEach((x) => x.classList.remove('drop-left', 'drop-right', 'drop-end', 'drop-tab', 'drop-new-space'));
+    document.querySelectorAll('.tab.drop-left, .tab.drop-right, .tabs.drop-end, .tabs-wrap.drop-hot, .crew-item.drop-tab, .drop-new-space').forEach((x) => x.classList.remove('drop-left', 'drop-right', 'drop-end', 'drop-hot', 'drop-tab', 'drop-new-space'));
   }
   // Index d'insertion selon la position du pointeur dans la barre d'onglets
   function tabInsertIndex(space, x) {
@@ -2272,32 +2536,45 @@
     }
     return { index: tabs.length, el: tabs[tabs.length - 1]?.el, side: 'right' };
   }
+  // Barre d'onglets sous le pointeur, même si la couche d'ancrage la recouvre
+  function tabBarAt(x, y) {
+    const el = document.elementsFromPoint(x, y).find((n) => n.classList?.contains('tabs-wrap'));
+    return el ? spaces.find((s) => s.tabsWrap === el) : null;
+  }
+  function tabBarOver(space, e) {
+    e.dataTransfer.dropEffect = 'move';
+    Layout.clearZone();
+    clearTabDropMarks();
+    space.tabsWrap.classList.add('drop-hot');
+    const pos = tabInsertIndex(space, e.clientX);
+    if (pos.el) pos.el.classList.add(pos.side === 'left' ? 'drop-left' : 'drop-right');
+    else space.tabsEl.classList.add('drop-end');
+    // Défile automatiquement près des bords
+    const r = space.tabsEl.getBoundingClientRect();
+    if (e.clientX < r.left + 30) space.tabsEl.scrollLeft -= 12;
+    if (e.clientX > r.right - 30) space.tabsEl.scrollLeft += 12;
+  }
+  function tabBarDrop(space, e) {
+    const pos = tabInsertIndex(space, e.clientX);
+    const t = dragTab;
+    clearTabDropMarks();
+    Layout.endDrag();
+    moveTab(t, space, pos.index);
+  }
   function makeTabDropZone(space) {
     const bar = space.tabsWrap;
     bar.addEventListener('dragover', (e) => {
       if (!dragTab) return;
       e.preventDefault();
       e.stopPropagation();
-      e.dataTransfer.dropEffect = 'move';
-      Layout.clearZone();
-      clearTabDropMarks();
-      const pos = tabInsertIndex(space, e.clientX);
-      if (pos.el) pos.el.classList.add(pos.side === 'left' ? 'drop-left' : 'drop-right');
-      else space.tabsEl.classList.add('drop-end');
-      // Défile automatiquement près des bords
-      const r = space.tabsEl.getBoundingClientRect();
-      if (e.clientX < r.left + 30) space.tabsEl.scrollLeft -= 12;
-      if (e.clientX > r.right - 30) space.tabsEl.scrollLeft += 12;
+      tabBarOver(space, e);
     });
+    bar.addEventListener('dragleave', (e) => { if (!bar.contains(e.relatedTarget)) clearTabDropMarks(); });
     bar.addEventListener('drop', (e) => {
       if (!dragTab) return;
       e.preventDefault();
       e.stopPropagation();
-      const pos = tabInsertIndex(space, e.clientX);
-      const t = dragTab;
-      clearTabDropMarks();
-      Layout.endDrag();
-      moveTab(t, space, pos.index);
+      tabBarDrop(space, e);
     });
   }
 
@@ -2336,13 +2613,21 @@
     }
   }
 
-  function renameTab(tab) {
-    editInline(tab.titleEl, (v) => {
-      tab.customTitle = !!v;
-      tab.title = v || tab.autoTitle || kindOf(tab).defaultTitle(tab.spec || {});
-      tab.titleEl.textContent = tab.title;
-      save();
-    });
+  function setTabTitle(tab, title) {
+    tab.customTitle = !!title;
+    tab.title = title || tab.autoTitle || kindOf(tab).defaultTitle(tab.spec || {});
+    tab.titleEl.textContent = tab.title;
+    renderCrewTabs(tab.space);
+    save();
+  }
+
+  async function renameTab(tab, anchor) {
+    if (anchor?.closest('#navigation')) {
+      const title = await UI.prompt('Nom de l’onglet', tab.title);
+      if (title !== null) setTabTitle(tab, title);
+      return;
+    }
+    editInline(tab.titleEl, (title) => setTabTitle(tab, title));
   }
 
   // « Aucune » revient à l'icône par défaut (type ou modèle).
@@ -2360,21 +2645,21 @@
   function tabMenuItems(tab, anchor) {
     const others = spaces.filter((s) => s !== tab.space);
     return [
-      { title: tab.title },
-      { label: 'Renommer…', icon: '✎', action: () => renameTab(tab) },
-      { label: 'Changer l\'icône…', icon: tabIconHtml(tab), action: () => changeTabIcon(tab, anchor) },
-      ...(tab.icon ? [{ label: 'Icône par défaut', icon: '↺', action: () => { tab.icon = null; const el = tab.el.querySelector('.tab-icon'); if (el) el.innerHTML = tabIconHtml(tab); renderCrewTabs(tab.space); save(); } }] : []),
-      { label: 'Dupliquer', icon: '⧉', disabled: !['terminal', 'explorer', 'tests', 'docker', 'services', 'prisma', 'graphify'].includes(tab.kind), action: () => openTab(tab.space, { kind: tab.kind, ...serializeTab(tab), sessionId: undefined }) },
-      { label: 'Déplacer vers', icon: '↦', submenu: [
+      { title: I18n.t('Onglet « {0} »', tab.title) },
+      { id: 'rename-tab', label: 'Renommer…', icon: UI.robotActionIcon('rename'), action: () => renameTab(tab, anchor) },
+      { label: 'Changer l\'icône…', icon: UI.robotActionIcon('icon'), action: () => changeTabIcon(tab, anchor) },
+      ...(tab.icon ? [{ label: 'Icône par défaut', icon: UI.robotActionIcon('reset'), action: () => { tab.icon = null; const el = tab.el.querySelector('.tab-icon'); if (el) el.innerHTML = tabIconHtml(tab); renderCrewTabs(tab.space); save(); } }] : []),
+      { label: 'Dupliquer', icon: UI.robotActionIcon('duplicate'), disabled: !['terminal', 'explorer', 'tests', 'docker', 'services', 'prisma', 'graphify'].includes(tab.kind), action: () => openTab(tab.space, { kind: tab.kind, ...serializeTab(tab), sessionId: undefined }) },
+      { label: 'Déplacer vers', icon: UI.robotActionIcon('move'), submenu: [
         ...others.map((s) => ({ label: s.name + (s.parked ? ' (rangé)' : ''), action: () => moveTab(tab, s) })),
         others.length ? '-' : null,
         { label: 'Nouvel espace', icon: '＋', action: () => { const s = createSpace(); placeSpace(s, tab.space.id); moveTab(tab, s); } },
       ] },
       '-',
-      tab.kind === 'editor' ? { label: 'Enregistrer comme modèle d\'onglet', icon: '🧩', disabled: true } : TabModels.saveMenuItem('tab', () => TabModels.tabToModel(tab)),
+      tab.kind === 'editor' ? { label: 'Enregistrer comme modèle d\'onglet', icon: UI.robotActionIcon('model'), disabled: true } : { ...TabModels.saveMenuItem('tab', () => TabModels.tabToModel(tab)), icon: UI.robotActionIcon('model') },
       '-',
-      { label: 'Fermer', icon: '✕', hint: shortcutHint('tabClose'), action: () => closeTab(tab) },
-      { label: 'Fermer les autres onglets', disabled: tab.space.tabs.length < 2, action: () => tab.space.tabs.filter((t) => t !== tab).forEach((t) => closeTab(t)) },
+      { id: 'close-tab', label: 'Fermer', icon: UI.robotActionIcon('close'), danger: true, hint: shortcutHint('tabClose'), action: () => closeTab(tab) },
+      { label: 'Fermer les autres onglets', icon: UI.robotActionIcon('closeOthers'), disabled: tab.space.tabs.length < 2, action: () => tab.space.tabs.filter((t) => t !== tab).forEach((t) => closeTab(t)) },
     ];
   }
 
@@ -2442,6 +2727,7 @@
     tab.autoTitle = short;
     if (!tab.customTitle) { tab.title = short; tab.titleEl.textContent = short; }
     tab.el.title = full || short;
+    Navigation.refresh();
   }
 
   function markUnread(tab) {
@@ -2752,6 +3038,92 @@
     wave(s);
   }
 
+  // Parler au robot : terminal → éditeur de prompt (robot en grand) ; autres onglets → dictée directe
+  let dictation = null;
+  // Statut micro d'un robot : équipement visible en permanence, ondes animées quand il écoute
+  function giveMic(space, on = true) {
+    if (!space || (space.mic === true) === on) return;
+    space.mic = on;
+    applyBot(space);
+    save();
+    if (on) UI.toast(I18n.t('🎙 {0} a maintenant le micro', space.name));
+  }
+  function setListening(space, on) {
+    if (!space) return;
+    for (const el of [space.el, space.crewEl, space.crewMini]) el?.classList.toggle('listening', on);
+  }
+  // Petite fenêtre flottante : niveau sonore + texte reconnu en direct
+  function voiceHud(space) {
+    const box = h('div', 'voice-hud');
+    const bars = h('div', 'voice-hud-bars');
+    for (let i = 0; i < 9; i++) bars.appendChild(h('i'));
+    const label = h('div', 'voice-hud-text');
+    const stopBtn = h('button', 'voice-hud-stop', '■');
+    stopBtn.title = I18n.t('Arrêter et insérer');
+    box.append(bars, label, stopBtn);
+    box.setAttribute('role', 'status');
+    document.body.appendChild(box);
+    const r = space.el.getBoundingClientRect();
+    box.style.left = `${Math.max(8, r.left + r.width / 2 - 170)}px`;
+    box.style.top = `${Math.max(8, r.bottom - 86)}px`;
+    label.textContent = I18n.t('Je t’écoute…');
+    let stopHandler = () => {};
+    stopBtn.addEventListener('click', () => stopHandler());
+    return {
+      level: (v) => box.style.setProperty('--lvl', v.toFixed(2)),
+      text: (t) => { label.textContent = t; label.classList.add('live'); },
+      state: (kind, info) => {
+        box.classList.toggle('thinking', kind === 'thinking' || kind === 'downloading');
+        if (kind === 'thinking') label.classList.add('final');
+        if (kind === 'downloading') label.textContent = I18n.t('Je télécharge mes oreilles (une seule fois)… {0} %', String(info.total ? Math.round(info.loaded / info.total * 100) : 0));
+      },
+      onStop: (fn) => { stopHandler = fn; },
+      close: () => box.remove(),
+    };
+  }
+  async function voiceFor(tab, space = tab?.space || activeSpace) {
+    if (!tab) { UI.toast(I18n.t('Ouvrez un onglet pour dicter du texte.')); return; }
+    if (tab.kind === 'terminal') { mountTab(tab); PromptEditor.open(tab, { listen: true }); return; }
+    if (dictation && Voice.owner === tab) { Voice.stop(); return; }
+    let mine;
+    const mode = Settings.data.voiceMode;
+    const hud = voiceHud(space);
+    try {
+      mine = dictation = await Voice.start({
+        owner: tab,
+        mode,
+        onLevel: hud.level,
+        onPartial: hud.text,
+        onState: (kind, info) => {
+          setListening(space, kind === 'listening');
+          hud.state(kind, info);
+          if (kind === 'downloading') space.micBtn.title = `${info.total ? Math.round(info.loaded / info.total * 100) : 0} %`;
+        },
+      });
+    } catch (e) { hud.close(); UI.toast(e.message, { kind: 'error' }); return; }
+    space.micBtn.classList.add('on');
+    hud.onStop(() => mine.stop());
+    const result = await mine.done;
+    if (dictation === mine) dictation = null;
+    hud.close();
+    // Ne pas éteindre le voyant si une nouvelle écoute a repris sur le même robot
+    if (Voice.owner?.space !== space) { setListening(space, false); space.micBtn.classList.remove('on'); }
+    if (result?.error) { UI.toast(result.error, { kind: 'error' }); return; }
+    if (!result || result.empty) { if (result) say(space, 'Je n’ai rien entendu. Réessaie ?', 2000); return; }
+    const parsed = VoiceText.parse(result.text, { allowSubmit: false });
+    try { UI.toast(await Voice.insert(tab, parsed.text)); say(space, '« ' + parsed.text + ' »', 2500); }
+    catch (e) { UI.toast(e.message, { kind: 'error' }); }
+  }
+
+  // Échap arrête l'écoute de l'onglet actif (avant que le terminal ou la fenêtre ne le reçoive)
+  window.addEventListener('keydown', (e) => {
+    const owner = Voice.owner;
+    if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !owner) return;
+    if (owner.space !== activeSpace || owner.space.activeTab !== owner) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    Voice.stop();
+  }, true);
+
   function runShortcut(action) {
     const tab = activeSpace?.activeTab;
     const commands = {
@@ -2764,6 +3136,7 @@
       tabNew: () => activeSpace ? openTab(activeSpace) : newSpace(),
       explorer: () => openKind(activeSpace, 'explorer'),
       prompt: () => { if (tab?.kind === 'terminal') { mountTab(tab); PromptEditor.open(tab); } },
+      voice: () => voiceFor(tab),
       tabClose: () => tab && closeTab(tab),
       maximize: () => activeSpace && toggleMaximize(activeSpace),
       layout: () => showLayoutPicker($('#btn-layout')),
@@ -2807,6 +3180,7 @@
     }
     if (CommandPalette.isOpen) return;
     if (e.target.closest?.('.prompt-overlay')) return;
+    if (/^voiceEdit/.test(action || '')) return; // raccourcis propres à l'éditeur de prompt
     let handled = true;
     if (e.key === 'Escape' && !$('#help').classList.contains('hidden')) $('#help').classList.add('hidden');
     else if (e.target.closest?.('.overlay, .menu')) return;
@@ -2827,9 +3201,10 @@
   $('#btn-new-screen').addEventListener('contextmenu', (e) => { e.preventDefault(); UI.menu(newScreenMenu(), e.clientX, e.clientY); });
   api.onReceiveSpaces((state) => receiveSpaces(state));
   // Fermeture d'une fenêtre secondaire : ses espaces retournent dans la fenêtre principale
-  api.onCloseRequest(async () => {
+  api.onCloseRequest(async (opts) => {
     if (!spaces.some((sp) => sp.tabs.length)) return api.closeWindowNow(null);
-    const choice = await closeChoice();
+    // Workspace fermé depuis le téléphone : personne devant le PC, on renvoie les espaces sans rien arrêter
+    const choice = opts?.remote ? 'return' : await closeChoice();
     if (choice === 'return') {
       spaces.forEach((sp) => sp.tabs.forEach((t) => { if (t.kind === 'terminal' && t.ptyId) t.attachOnly = true; }));
       api.closeWindowNow(payloadFor(spaces));
@@ -2896,12 +3271,30 @@
   wsBadge.addEventListener('click', workspaceMenu);
 
   // ---------- Paramètres ----------
+  function applyWorkspaceLayout() {
+    syncScreen();
+    for (const screen of screens) {
+      const ids = spaces.filter((space) => space.screenId === screen.id && !space.parked).map((space) => space.id);
+      if (screen.id === activeScreenId && activeSpace && ids.includes(activeSpace.id)) ids.splice(0, 0, ...ids.splice(ids.indexOf(activeSpace.id), 1));
+      screen.tree = SidebarThemes.workspaceTree(Settings.data.sidebarTheme, ids);
+      screen.maximizedId = Settings.data.sidebarTheme === 'focus' && ids.length ? ids[0] : null;
+    }
+    Layout.set(curScreen().tree);
+    maximized = byId(curScreen().maximizedId) || null;
+    renderLayout(); save();
+  }
   function applyRobotSettings() {
     document.body.classList.toggle('no-robot-anim', !Settings.data.robotAnimations);
     document.body.dataset.crewStyle = Settings.data.crewStyle || 'classic';
     document.body.dataset.toolAnim = Settings.data.toolAnim || 'tap';
   }
+  // Le téléphone (accès distant / relais) utilise le même moteur et les mêmes réglages vocaux
+  const publishVoice = () => api.sttConfig({ model: Settings.data.voiceModel, language: Settings.data.voiceLanguage, sayEnter: Settings.data.voiceSayEnter });
+  publishVoice();
   Settings.onChange((changed) => {
+    if (changed.includes('sidebarTheme')) applyWorkspaceLayout();
+    if (changed.includes('topRobotBar')) Navigation.topBar(Settings.data.topRobotBar);
+    if (changed.some((k) => ['voiceModel', 'voiceLanguage', 'voiceSayEnter'].includes(k))) publishVoice();
     if (changed.includes('shortcuts') || changed.includes('language')) refreshShortcutHelp();
     if (changed.includes('theme')) {
       Themes.apply(Settings.data.theme);
@@ -2913,7 +3306,7 @@
     if (changed.includes('robotAnimations') || changed.includes('crewStyle') || changed.includes('toolAnim')) applyRobotSettings();
     if (changed.includes('robotBodyInZone')) spaces.forEach(applyBot);
     if (changed.includes('crewStyle')) requestAnimationFrame(() => spaces.forEach((sp) => resizeTab(sp.activeTab)));
-    if (changed.includes('language')) I18n.setLang(Settings.data.language);
+    if (changed.includes('language')) { I18n.setLang(Settings.data.language); Navigation.refresh(); }
     if (changed.includes('robotVoice')) publishSpeech();
     if (changed.includes('tabModels') || changed.includes('zoneModels') || changed.includes('hiddenPresetIds')) spaces.forEach(fillEmpty);
     if (changed.some((k) => k.startsWith('editor') || k === 'fontFamily' || k === 'fontSize')) Editor.applySettings();
@@ -2922,7 +3315,7 @@
 
   // API partagée avec les modules d'onglets
   window.CAI = {
-    h, say, talk, save, openTab, openExplorer, openFile, openKind, setAutoTitle, markUnread, shellLabel, spaces, serializeTab,
+    h, say, talk, save, openTab, openExplorer, openFile, openKind, setAutoTitle, setTabTitle, markUnread, shellLabel, spaces, serializeTab,
     activateTab, closeTab, moveTab, openZoneModel, openScreenModel, snapshotSpace, snapshotScreen,
     revealTerminal(tab) {
       if (tab.space.parked) unparkSpace(tab.space);
@@ -2930,6 +3323,7 @@
       activateTab(tab, true);
     },
     get currentScreen() { return curScreen(); },
+    applyWorkspaceLayout,
     get screens() { return screens; },
     get paletteKinds() { return Object.entries(KIND_INFO).map(([id, info]) => ({ id, ...info })); },
     tabIconHtml,
@@ -2958,11 +3352,34 @@
     refreshCrew: () => spaces.forEach(renderCrewTabs),
     setWorkspace: (ws) => { if (ws) { ctx.ws = ws; renderWorkspace(); spaces.forEach(fillEmpty); } },
     get activeSpace() { return activeSpace; },
+    giveMic, setListening,
     get shells() { return shells; },
     get ws() { return ctx.ws; },
     get scope() { return 'term:' + (Platform.pathKey(ctx.ws?.root) || 'global'); },
   };
   CommandPalette.init();
+  Navigation.init({
+    workspaceIdentity: () => ctx.ws && ctx.wsBot ? { svg: ctx.wsBot.svg, accent: Themes.spaceAccent(ctx.wsBot) } : null,
+    editRobot: (space) => spaceStudio(space),
+    renameTab, changeTabIcon,
+    topBar: (visible) => Settings.set({ topRobotBar: visible }),
+    screenMenu, screenColor, spaceMenu: spaceMenuItems, tabMenu: tabMenuItems,
+    zoneActions: (space) => [
+      { label: 'Rédiger un prompt', icon: UI.robotActionIcon('rename'), disabled: space.activeTab?.kind !== 'terminal', action: () => { CAI.revealSpace(space); space.promptBtn.click(); } },
+      { label: space.parked ? 'Réveiller le robot' : 'Ranger l\'espace', icon: UI.robotActionIcon(space.parked ? 'wake' : 'sleep'), action: () => space.parked ? unparkSpace(space) : parkSpace(space) },
+      { label: maximized === space ? 'Restaurer' : 'Agrandir', icon: UI.robotActionIcon('expand'), action: () => { CAI.revealSpace(space); toggleMaximize(space); } },
+      { id: 'edit-robot', label: 'Modifier le robot', icon: UI.robotActionIcon('edit'), action: () => spaceStudio(space) },
+      { label: 'Ouvrir un onglet', icon: UI.robotActionIcon('add'), submenu: kindItems(space) },
+      { ...spaceMenuItems(space).find((item) => item?.danger), icon: UI.robotActionIcon('close') },
+    ],
+    robotSvg: (space) => Robot.generate(space.seed, { legs: true, traits: space.traits, context: { tabKind: space.activeTab?.kind } }).svg,
+    spaceColor: (space) => Themes.spaceAccent(space.bot),
+    speak: (space) => { CAI.revealSpace(space); voiceFor(space.activeTab, space); },
+    openWorkspace: pickWorkspace, workspaceMenu, addZone: addZoneDialog,
+    addTab: (space, anchor) => UI.menu(kindItems(space), anchor),
+    models: () => $('#btn-models').click(),
+    resize: () => visibleSpaces().forEach((space) => resizeTab(space.activeTab)),
+  });
 
   // ---------- Démarrage ----------
   // Écran de chargement (#boot, dans index.html) : visible dès le premier rendu, retiré une fois l'état restauré.
@@ -2984,6 +3401,7 @@
     try { document.getElementById('boot-bot').innerHTML = Robot.generate(ctx.ws?.seed || Robot.randomSeed(), { legs: true }).svg; } catch {}
     bootStep('Chargement des paramètres');
     await Settings.load();
+    Navigation.topBar(Settings.data.topRobotBar);
     refreshShortcutHelp();
     I18n.setLang(Settings.data.language);
     Themes.apply(Settings.data.theme);
@@ -3008,7 +3426,7 @@
           activeScreenId = (screens[state.activeScreen] || screens[0]).id;
           screensReady = true;
         }
-        const s = createSpace({ seed: ss.seed, name: ss.name, parked: ss.parked || ss.asleep, traits: ss.traits, icon: ss.icon, sound: ss.sound, voice: ss.voice, voiceName: ss.voiceName, remote: ss.remote, rid: ss.rid, asleep: ss.asleep, screenId: (screens[ss.screen || 0] || screens[0]).id });
+        const s = createSpace({ seed: ss.seed, name: ss.name, parked: ss.parked || ss.asleep, traits: ss.traits, icon: ss.icon, sound: ss.sound, voice: ss.voice, mic: ss.mic, voiceName: ss.voiceName, remote: ss.remote, rid: ss.rid, asleep: ss.asleep, screenId: (screens[ss.screen || 0] || screens[0]).id });
         for (const t of ss.tabs || []) {
           const { title, ...spec } = t;
           try { openTab(s, { kind: 'terminal', ...spec }, { title, defer: true }); } catch (err) { console.error('[boot] onglet non restauré', t.kind, err); }
