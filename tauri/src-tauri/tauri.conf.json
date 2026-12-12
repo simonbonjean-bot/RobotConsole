@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "RobotConsole",
+  "version": "0.1.0",
+  "identifier": "app.robotconsole.desktop",
+  "build": { "frontendDist": "../web" },
+  "app": { "withGlobalTauri": true, "windows": [], "security": { "csp": null } },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

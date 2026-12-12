@@ -1,0 +1,1 @@
+{ "identifier": "ui", "description": "Droits de l'interface locale", "webviews": ["main"], "permissions": ["core:default"] }

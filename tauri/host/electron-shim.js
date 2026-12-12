@@ -1,0 +1,128 @@
+// Ce que main.js utilise d'Electron, réalisé avec Node. Les fonctions natives (dialogues, presse-papiers,
+// corbeille…) sont demandées à Rust par « native ».
+const { EventEmitter } = require('node:events');
+const { fork } = require('node:child_process');
+const os = require('node:os');
+const path = require('node:path');
+
+module.exports = function createElectron({ root, post, native, exit }) {
+  const windows = [];
+  let ids = 0;
+
+  const paths = { home: os.homedir(), temp: os.tmpdir(), exe: process.execPath };
+  paths.appData = process.platform === 'win32' ? process.env.APPDATA
+    : process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')
+      : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+
+  const app = Object.assign(new EventEmitter(), {
+    setName() {}, setAppUserModelId() {},
+    setPath(name, value) { paths[name] = value; },
+    getPath(name) {
+      if (!(name in paths)) throw new Error(`Chemin inconnu : ${name}`);
+      return paths[name];
+    },
+    getVersion: () => require(path.join(root, 'package.json')).version,
+    getLocale: () => Intl.DateTimeFormat().resolvedOptions().locale,
+    requestSingleInstanceLock: () => true,
+    whenReady: () => new Promise((resolve) => setImmediate(resolve)),
+    quit() {
+      if (!this.closing) {
+        this.closing = true;
+        this.emit('before-quit', { preventDefault() {} });
+        for (const window of windows) window.emit('close', { preventDefault() {} });
+      }
+      // main.js retarde la sortie tant que l'état n'est pas écrit, puis rappelle quit().
+      let prevented = false;
+      this.emit('will-quit', { preventDefault() { prevented = true; } });
+      if (!prevented) exit();
+    },
+  });
+
+  const handlers = new Map();
+  const ipcMain = Object.assign(new EventEmitter(), {
+    handle: (channel, handler) => { handlers.set(channel, handler); },
+    removeHandler: (channel) => { handlers.delete(channel); },
+  });
+
+  const session = Object.assign(new EventEmitter(), {
+    availableSpellCheckerLanguages: [], // le correcteur est celui de WebView2
+    setSpellCheckerEnabled() {}, setSpellCheckerLanguages() {}, addWordToSpellCheckerDictionary: () => false,
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+  });
+
+  class BrowserWindow extends EventEmitter {
+    constructor() {
+      super();
+      if (windows.length) throw new Error('Les fenêtres multiples ne sont pas encore prises en charge par la version Tauri.');
+      const window = this;
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: ++ids, session,
+        send: (channel, ...args) => { if (!window.isDestroyed()) post({ type: 'event', channel, args }); },
+        isDestroyed: () => window.isDestroyed(),
+        focus() {}, toggleDevTools() {}, replaceMisspelling() {}, setWindowOpenHandler() {},
+      });
+      windows.push(this);
+    }
+    static getAllWindows() { return [...windows]; }
+    static getFocusedWindow() { return windows[0] || null; }
+    static fromWebContents(contents) { return windows.find((window) => window.webContents === contents) || null; }
+    loadFile() { setImmediate(() => this.emit('ready-to-show')); } // Rust charge déjà l'interface
+    show() { native('winShow').catch(() => {}); }
+    focus() { native('winShow').catch(() => {}); }
+    restore() { native('winShow').catch(() => {}); }
+    maximize() { native('winMaximize').catch(() => {}); }
+    close() { native('winClose').catch(() => {}); }
+    isDestroyed() { return !!this.destroyed; }
+    isVisible() { return true; }
+    isMinimized() { return false; }
+    isMaximized() { return false; }
+    getBounds() { return { x: 0, y: 0, width: 1400, height: 900 }; }
+    getNormalBounds() { return this.getBounds(); }
+    setAppDetails() {} removeMenu() {} setTitleBarOverlay() {} setTitle() {} setBackgroundColor() {}
+  }
+
+  const dialog = {
+    async showOpenDialog(...args) {
+      const options = args.at(-1) || {}, properties = options.properties || [];
+      const filePaths = await native('openDialog', {
+        title: options.title, defaultPath: options.defaultPath, filters: options.filters || [],
+        directory: properties.includes('openDirectory'), multiple: properties.includes('multiSelections'),
+      });
+      return { canceled: !filePaths.length, filePaths };
+    },
+    async showMessageBox(...args) {
+      const options = args.at(-1);
+      const response = await native('messageBox', {
+        title: options.title || '', message: [options.message, options.detail].filter(Boolean).join('\n\n'),
+        buttons: options.buttons || ['OK'], cancelId: options.cancelId ?? 0,
+      });
+      return { response };
+    },
+    showErrorBox: (title, message) => { native('messageBox', { title, message: String(message), buttons: ['OK'], cancelId: 0 }).catch(() => {}); },
+  };
+
+  return {
+    app, ipcMain, BrowserWindow, dialog,
+    clipboard: { readText: () => native('clipboardRead'), writeText: (text) => native('clipboardWrite', { text }) },
+    shell: {
+      openExternal: (url) => native('openExternal', { url }),
+      openPath: (file) => native('openPath', { path: file }).then(() => '', (error) => error.message),
+      showItemInFolder: (file) => { native('showItem', { path: file }).catch((error) => console.error('[shell]', error.message)); },
+      trashItem: (file) => native('trash', { path: file }),
+    },
+    screen: { getAllDisplays: () => [] },
+    Menu: { setApplicationMenu() {}, buildFromTemplate: () => ({ popup() {} }) },
+    safeStorage: { isEncryptionAvailable: () => false },
+    powerMonitor: new EventEmitter(),
+    webContents: { fromId: () => null },
+    utilityProcess: {
+      fork(file) {
+        // « advanced » conserve les tampons audio ; stt-worker.js accepte déjà ce mode.
+        const child = fork(file, [], { serialization: 'advanced', stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+        child.postMessage = (message) => child.send(message);
+        return child;
+      },
+    },
+    internal: { handlers, windows },
+  };
+};
