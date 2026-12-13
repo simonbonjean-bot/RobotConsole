@@ -24,7 +24,7 @@
     ['Données', info.dataDir],
   ];
   const infoEl = $('#sp-info');
-  for (const [k, v] of rows) {
+  for (const [k, v] of rows.filter((row) => row[1])) { // Tauri n'a ni Electron ni Chromium à annoncer
     const r = h('div', 'sp-info-row');
     r.append(h('span', 'k', k), Object.assign(h('span', 'v'), { textContent: v, title: v }));
     infoEl.append(r);

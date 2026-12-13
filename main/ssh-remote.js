@@ -44,7 +44,10 @@ async function list(target) {
 /** Ouvre le dossier comme workspace sur le serveur ; renvoie son chemin absolu. */
 async function add(target, folder, create) {
   const path = quote(checkFolder(folder));
-  const output = await run(target, `${create ? `mkdir -p -- ${path} && ` : ''}${SERVER_BIN} add ${path}`);
+  const output = await run(target, `${create ? `mkdir -p -- ${path} && ` : ''}${SERVER_BIN} add ${path}`).catch((error) => {
+    if (!/ENOENT/.test(error.message)) throw error;
+    throw new Error('Ce dossier n’existe pas sur le serveur. Cochez « Créer le dossier » pour le créer.');
+  });
   const root = /^Ouvert : (.+)$/m.exec(output)?.[1].trim();
   if (!root) throw new Error(`Réponse inattendue du serveur : ${output.trim()}`);
   return root;

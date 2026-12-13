@@ -32,6 +32,11 @@ Vérification de bout en bout : `cargo build` puis `node tauri/verify.js`.
 cargo run -- --remote utilisateur@serveur:/chemin/absolu
 ```
 
+L'écran de démarrage propose aussi **Workspace distant…** : serveur, dossier (les workspaces déjà connus du
+serveur sont suggérés) et, au besoin, création du dossier. Les workspaces distants sont mémorisés
+(`remotes.json`), repris dans le menu des workspaces, et s'ouvrent chacun dans leur propre processus.
+Vérification : `node server/verify-splash.js`.
+
 Se connecte par `ssh` (clés uniquement) au démon installé sur le serveur (`server/install.sh`). La dictée et
 la voix restent sur ce PC (`host/voice.js`) ; le reste s'exécute sur le serveur. Vérification avec un faux
 `ssh`, sous Windows : `cargo build` puis `node server/verify-tauri.js`.
