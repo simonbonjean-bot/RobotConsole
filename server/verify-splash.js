@@ -48,7 +48,13 @@ async function page(file, label) {
     if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') problems.push(message.params.args.map((a) => a.value ?? a.description).join(' '));
     waiting.get(message.id)?.(message);
   });
-  const send = (method, params) => new Promise((resolve) => { const id = ++next; waiting.set(id, resolve); socket.send(JSON.stringify({ id, method, params })); });
+  // Une page détruite ne répond plus : sans délai, la vérification resterait bloquée.
+  const send = (method, params) => new Promise((resolve, reject) => {
+    const id = ++next;
+    const timer = setTimeout(() => reject(new Error(`page sans réponse (${label}) : ${params?.expression || method}`)), 20000);
+    waiting.set(id, (message) => { clearTimeout(timer); resolve(message); });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
   await send('Runtime.enable');
   return {
     socket,
@@ -156,7 +162,10 @@ const closeApp = (pid) => execFileSync('powershell.exe', ['-NoProfile', '-NonInt
     third = launch();
     const local = await page('renderer/index.html', 'fenêtre locale');
     await until(() => local.js(`!!window.CAI?.activeSpace`), 'interface locale prête');
-    await local.js(`document.querySelector('#nav-workspace-menu').click(), true`);
+    assert.ok(await local.js(`document.querySelector('#ws-badge').getBoundingClientRect().width > 0`), 'bouton du workspace visible');
+    await local.js(`document.querySelector('#ws-badge').click(), true`);
+    await delay(500);
+    await local.screenshot('menu.png');
     await until(() => local.js(`document.body.innerText.includes('Nouveau workspace distant…')`), 'entrées du menu');
     assert.ok(await local.js(`document.body.innerText.includes('Workspaces distants')`), 'liste des distants dans le menu');
     await local.js(`window.api.openRemoteWorkspace().then(() => true)`);
@@ -170,9 +179,10 @@ const closeApp = (pid) => execFileSync('powershell.exe', ['-NoProfile', '-NonInt
     await run('stop').catch(() => {});
     await delay(3000);
     daemon.kill();
+    // Les services de terminaux survivent volontairement aux applications : ceux des deux profils jetables.
     const PtyClient = require('../main/ptyclient');
-    await new Promise((resolve) => {
-      const socket = net.connect(new PtyClient(serverProfile).pipe);
+    for (const profile of [serverProfile, pcProfile]) await new Promise((resolve) => {
+      const socket = net.connect(new PtyClient(profile).pipe);
       socket.once('connect', () => socket.end('{"t":"shutdown"}\n', resolve));
       socket.once('error', resolve);
     });
