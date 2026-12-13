@@ -53,6 +53,11 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--border); bo
 .sp-ws.sel { background: color-mix(in srgb, var(--ws-accent) 10%, var(--panel-2)); border-color: color-mix(in srgb, var(--ws-accent) 45%, transparent); }
 .sp-ws-bot { width: 40px; height: 44px; flex: 0 0 40px; display: flex; justify-content: center; }
 .sp-ws-bot svg { width: auto; height: 100%; }
+.sp-ws-badge { margin-left: 8px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 10.5px; font-weight: 600; vertical-align: middle; }
+.sp-dlg .sp-check { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.sp-dlg .sp-check input { width: auto; margin: 0; }
+.sp-dlg-status { margin: 0 0 10px; min-height: 18px; color: var(--muted); white-space: pre-wrap; max-height: 90px; overflow: auto; user-select: text; }
+.sp-dlg-status.error { color: #ff7b72; }
 .sp-ws-text { flex: 1; min-width: 0; }
 .sp-ws-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sp-ws.sel .sp-ws-name { color: var(--ws-accent); }

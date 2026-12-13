@@ -41,11 +41,13 @@ const core = createCore({
   native,
   unload,
   onWindowOpen: (window) => {
-    native('winOpen', { window: String(window.webContents.id), title: window.title, maximized: !!window.maximized, ...window.bounds })
+    native('winOpen', { window: String(window.webContents.id), page: window.page, title: window.title, maximized: !!window.maximized, ...window.bounds })
       .catch((error) => console.error('[window]', error.message));
   },
   onWindowClose: (window) => { native('winDestroy', { window: String(window.webContents.id) }).catch(() => {}); },
   exit: () => process.stdout.write('Q\t\t\n', () => process.exit(0)),
+  splash: true,
+  remoteShell: { open: (target, folder) => native('remoteOpen', { target, folder }) },
 });
 const { app } = core.electron;
 const { windows } = core.electron.internal;

@@ -17,21 +17,26 @@ fn visible(monitors: &[Monitor], x: f64, y: f64) -> bool {
 
 pub fn open(app: &AppHandle, label: &str, args: &Value) -> Result<(), String> {
     let number = |key: &str| args.get(key).and_then(Value::as_f64);
-    let url = tauri::Url::parse("app://localhost/renderer/index.html").map_err(|e| e.to_string())?;
+    // L'écran de démarrage a sa propre barre de titre, sur tous les systèmes.
+    let splash = args.get("page").and_then(Value::as_str) == Some("splash");
+    let page = if splash { "splash" } else { "index" };
+    let url = tauri::Url::parse(&format!("app://localhost/renderer/{page}.html")).map_err(|e| e.to_string())?;
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::CustomProtocol(url))
         .title(args.get("title").and_then(Value::as_str).unwrap_or("RobotConsole"))
         .inner_size(number("width").unwrap_or(1400.0), number("height").unwrap_or(900.0))
-        .min_inner_size(760.0, 480.0)
+        .min_inner_size(760.0, if splash { 500.0 } else { 480.0 })
         .maximized(args.get("maximized").and_then(Value::as_bool).unwrap_or(false))
         // Sans cela, Tauri intercepte le glisser-déposer des onglets et des espaces.
         .disable_drag_drop_handler();
     // Windows : l'en-tête de l'interface remplace la barre de titre (web/titlebar.js).
-    if cfg!(windows) {
+    if splash {
+        builder = builder.decorations(false).center();
+    } else if cfg!(windows) {
         builder = builder.decorations(false);
     }
     // macOS : les trois boutons du système restent, posés sur l'en-tête.
     #[cfg(target_os = "macos")]
-    {
+    if !splash {
         builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
     }
     if let (Some(x), Some(y)) = (number("x"), number("y")) {

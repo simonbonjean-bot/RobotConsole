@@ -129,6 +129,15 @@ fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
             crate::window::open(app, &label(), args)?;
             Ok(Value::Null)
         }
+        "winMinimize" => {
+            window()?.minimize().map_err(|e| fail(&e))?;
+            Ok(Value::Null)
+        }
+        // Refusé à un serveur distant par « run_for » : seul ce PC ouvre des connexions.
+        "remoteOpen" => {
+            crate::launch::open(text(args, "target"), text(args, "folder"))?;
+            Ok(Value::Null)
+        }
         "winTitle" => {
             window()?.set_title(text(args, "title")).map_err(|e| fail(&e))?;
             Ok(Value::Null)

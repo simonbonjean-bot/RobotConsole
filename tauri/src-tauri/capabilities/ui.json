@@ -1,1 +1,1 @@
-{ "identifier": "ui", "description": "Droits de l'interface locale", "webviews": ["main", "w*"], "permissions": ["core:default"] }
+{ "identifier": "ui", "description": "Droits de l'interface locale", "webviews": ["main", "w*"], "permissions": ["core:default", "core:window:allow-start-dragging"] }

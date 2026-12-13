@@ -33,7 +33,7 @@
   // ---------- Actions ----------
   // Ouverture : on affiche un écran de chargement jusqu'à ce que la fenêtre du workspace apparaisse
   // (c'est elle qui ferme cet écran de démarrage).
-  let busy = false;
+  let busy = false, loadingTimer = null;
   function loading(title) {
     busy = true;
     const layer = h('div', 'sp-loading');
@@ -44,7 +44,7 @@
     card.append(bot, t, h('div', 'sp-loading-bar', '<span></span>'), h('div', 'sp-loading-sub', 'Préparation de la fenêtre…'));
     layer.appendChild(card);
     document.body.appendChild(layer);
-    setTimeout(() => { busy = false; layer.remove(); }, 12000); // si la fenêtre ne s'ouvre pas
+    loadingTimer = setTimeout(() => { busy = false; layer.remove(); }, 12000); // si la fenêtre ne s'ouvre pas
   }
   const nameOf = (root) => String(root || '').split(/[\\/]/).filter(Boolean).pop() || root;
   const go = {
@@ -95,6 +95,75 @@
   $('#sp-show').checked = info.showSplash;
   $('#sp-show').onchange = (e) => window.splash.setShow(e.target.checked);
 
+  // ---------- Workspaces distants ----------
+  const remoteDlg = $('#sp-remote-dlg');
+  const field = (name) => $('#sp-remote-' + name);
+  const status = (text, error) => { field('status').textContent = text; field('status').classList.toggle('error', !!error); };
+  const waiting = () => document.querySelector('.sp-loading')?.remove();
+  // La connexion peut durer : pas de délai de secours, on attend la réponse.
+  function connecting(name) {
+    loading(`Connexion à ${name}…`);
+    clearTimeout(loadingTimer);
+    document.querySelector('.sp-loading-sub').textContent = 'Ouverture par SSH…';
+  }
+  async function openRemote(entry) {
+    if (busy) return;
+    connecting(entry.name);
+    const result = await window.splash.remoteOpen(entry);
+    if (result.ok) return; // l'écran de démarrage se ferme
+    busy = false;
+    waiting();
+    showRemoteDialog(entry);
+    status(result.error, true);
+  }
+  let listed = null;
+  async function suggestFolders() {
+    const target = field('target').value.trim();
+    if (!target || target === listed) return;
+    listed = target;
+    field('folders').replaceChildren();
+    status('Recherche des workspaces du serveur…');
+    const result = await window.splash.remoteList(target);
+    if (field('target').value.trim() !== target) return;
+    if (!result.ok) { listed = null; status(result.error, true); return; }
+    field('folders').replaceChildren(...result.value.map((w) => new Option(w.name, w.root)));
+    const n = result.value.length;
+    status(n ? `Connexion réussie : ${n} workspace${n > 1 ? 's' : ''} sur ce serveur.` : 'Connexion réussie.');
+  }
+  function showRemoteDialog(entry) {
+    field('targets').replaceChildren(...[...new Set(remotes.map((w) => w.target))].map((t) => new Option('', t)));
+    field('target').value = entry?.target || remotes[0]?.target || '';
+    field('folder').value = entry?.folder || '';
+    field('name').value = entry?.name || '';
+    field('mkdir').checked = false;
+    status('');
+    listed = null;
+    remoteDlg.hidden = false;
+    field(entry ? 'folder' : 'target').focus();
+    if (!entry) suggestFolders();
+  }
+  const closeRemoteDialog = () => { remoteDlg.hidden = true; };
+  field('cancel').onclick = closeRemoteDialog;
+  remoteDlg.addEventListener('mousedown', (e) => { if (e.target === remoteDlg) closeRemoteDialog(); });
+  field('target').addEventListener('change', suggestFolders);
+  field('form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const entry = { target: field('target').value.trim(), folder: field('folder').value.trim(), name: field('name').value.trim(), create: field('mkdir').checked };
+    busy = true;
+    field('submit').disabled = true;
+    status('Connexion au serveur…');
+    const result = await window.splash.remoteCreate(entry);
+    if (result.ok) return;
+    busy = false;
+    field('submit').disabled = false;
+    status(result.error, true);
+  };
+  if (info.remoteSupport) {
+    $('#sp-remote').hidden = false;
+    $('#sp-remote').onclick = () => showRemoteDialog();
+  }
+
   // ---------- Liste des workspaces ----------
   function ago(ms) {
     if (!ms) return '';
@@ -106,7 +175,10 @@
     return new Date(ms).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
   }
 
-  let items = info.recent.slice();
+  let remotes = info.remotes || [];
+  // Locaux et distants dans la même liste, le plus récent d'abord.
+  let items = info.recent.concat(remotes.map((r) => ({ remote: r, root: `${r.target}:${r.folder}`, name: r.name, seed: `${r.target}:${r.folder}`, used: r.used })))
+    .sort((a, b) => b.used - a.used);
   const listEl = $('#sp-list');
   let sel = 0;
   function render() {
@@ -128,15 +200,21 @@
       r.style.setProperty('--blink-delay', `-${bot.blinkDelay}s`);
       const txt = h('div', 'sp-ws-text');
       const name = h('div', 'sp-ws-name'); name.textContent = w.name;
+      if (w.remote) name.append(h('span', 'sp-ws-badge', 'distant'));
       const path = h('div', 'sp-ws-path'); path.textContent = w.root; path.title = w.root;
       txt.append(name, path);
       const when = h('div', 'sp-ws-when'); when.textContent = ago(w.used);
       const reveal = h('button', 'sp-ws-btn', '📂'); reveal.title = 'Ouvrir le dossier dans l\'Explorateur Windows';
       reveal.onclick = (e) => { e.stopPropagation(); window.splash.reveal(w.root); };
       const forget = h('button', 'sp-ws-btn', '✕'); forget.title = 'Retirer de la liste (le dossier n\'est pas supprimé)';
-      forget.onclick = (e) => { e.stopPropagation(); window.splash.forget(w.root); items = items.filter((x) => x !== w); render(); };
-      row.append(r, txt, when, reveal, forget);
-      row.onclick = () => go.open(w.root);
+      forget.onclick = (e) => {
+        e.stopPropagation();
+        if (w.remote) { window.splash.remoteForget(w.remote); remotes = remotes.filter((x) => x !== w.remote); } else window.splash.forget(w.root);
+        items = items.filter((x) => x !== w);
+        render();
+      };
+      row.append(r, txt, when, ...(w.remote ? [] : [reveal]), forget);
+      row.onclick = () => (w.remote ? openRemote(w.remote) : go.open(w.root));
       row.onmouseenter = () => { sel = i; listEl.querySelectorAll('.sp-ws').forEach((x, j) => x.classList.toggle('sel', j === i)); };
       listEl.append(row);
     });
@@ -146,6 +224,7 @@
 
   // ---------- Clavier ----------
   document.addEventListener('keydown', (e) => {
+    if (!remoteDlg.hidden) { if (e.key === 'Escape') closeRemoteDialog(); return; }
     if (!dlg.hidden) { if (e.key === 'Escape') closeDlg(); return; }
     const rowsEl = [...listEl.querySelectorAll('.sp-ws')];
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

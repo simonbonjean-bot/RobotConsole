@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld('api', {
   // Workspaces
   pickWorkspace: () => ipcRenderer.invoke('ws:pick'),
   openWorkspace: (root) => ipcRenderer.send('ws:open', root),
+  openRemoteWorkspace: (entry) => ipcRenderer.invoke('ws:openRemote', entry),
   navigateWorkspace: (direction) => ipcRenderer.send('ws:navigate', direction),
   updateWorkspace: (patch) => ipcRenderer.invoke('ws:update', patch),
   closeWorkspace: () => ipcRenderer.send('ws:close'),

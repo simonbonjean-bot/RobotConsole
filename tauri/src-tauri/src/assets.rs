@@ -59,6 +59,14 @@ fn load(root: &Path, path: &str, platform: &str, remote: bool) -> Option<(&'stat
         "__bridge/titlebar.js" => Some((SCRIPT, read("tauri/web/titlebar.js")?.into_bytes())),
         // preload.js est enveloppé pour que ses constantes ne deviennent pas globales.
         "preload.js" => Some((SCRIPT, format!("window.__preload((require, process) => {{\n{}\n}});\n", read("preload.js")?).into_bytes())),
+        "splash-preload.js" => Some((SCRIPT, format!("window.__preload((require, process) => {{\n{}\n}});\n", read("splash-preload.js")?).into_bytes())),
+        "renderer/splash.html" => {
+            let bridge = "<script src=\"/__bridge/codec.js\"></script>\n<script src=\"/__bridge/bridge.js\"></script>\n<script src=\"/splash-preload.js\"></script>\n<script";
+            let text = read(path)?
+                .replace("default-src 'self';", "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost;")
+                .replacen("<script", bridge, 1);
+            Some(("text/html; charset=utf-8", text.into_bytes()))
+        }
         "renderer/index.html" => {
             let mut bridge = "<script src=\"/__bridge/codec.js\"></script>\n<script src=\"/__bridge/bridge.js\"></script>\n<script src=\"/preload.js\"></script>\n".to_string();
             if cfg!(windows) {
@@ -116,6 +124,14 @@ mod tests {
         assert!(locate(&root(), "renderer/app.js").is_some());
         assert!(locate(&root(), "main.js").is_none());
         assert!(locate(&root(), "renderer/../main.js").is_none());
+    }
+
+    #[test]
+    fn serves_the_splash_screen_with_its_bridge() {
+        let (_, html) = load(&root(), "renderer/splash.html", PLATFORM, false).unwrap();
+        let html = String::from_utf8(html).unwrap();
+        assert!(html.find("/splash-preload.js").unwrap() < html.find("splash.js\"").unwrap());
+        assert!(html.contains("ipc.localhost"));
     }
 
     #[test]

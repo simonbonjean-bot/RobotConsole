@@ -8,12 +8,13 @@ const createElectron = require('./electron-shim');
 const root = path.join(__dirname, '..', '..');
 
 // post(windowId, message) et answer(windowId, id, texte) envoient vers l'interface d'une fenêtre.
-module.exports = function createCore({ post, answer, native, exit, unload, onWindowOpen, onWindowClose }) {
-  const electron = createElectron({ root, post, native, exit, unload, onWindowOpen, onWindowClose });
+// « splash » : affiche l'écran de démarrage ; « remoteShell » : sait ouvrir un workspace distant.
+module.exports = function createCore({ post, answer, native, exit, unload, onWindowOpen, onWindowClose, remoteShell, splash }) {
+  const electron = createElectron({ root, post, native, exit, unload, onWindowOpen, onWindowClose, remoteShell });
   const load = Module._load;
   Module._load = function (request, ...rest) { return request === 'electron' ? electron : load.call(this, request, ...rest); };
 
-  process.env.ROBOTCONSOLE_NO_SPLASH = '1';
+  if (!splash) process.env.ROBOTCONSOLE_NO_SPLASH = '1';
   process.on('uncaughtException', (error) => console.error('[host]', error));
   process.on('unhandledRejection', (error) => console.error('[host]', error));
   require(path.join(root, 'main.js'));

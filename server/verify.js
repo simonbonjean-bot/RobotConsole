@@ -89,7 +89,9 @@ function desktop() {
     mobile.send({ t: 'attach', id: tab.sessionId });
     await until(() => mobile.output, 'invite du terminal');
     await delay(1500);
-    mobile.send({ t: 'input', id: tab.sessionId, data: 'node -e "let i=0;setInterval(()=>console.log(\'RCTICK \'+i++),300)"\r' });
+    // Le shell du terminal peut avoir un autre PATH que ce script : on désigne node par son chemin.
+    const node = process.platform === 'win32' ? 'node' : `'${process.execPath}'`;
+    mobile.send({ t: 'input', id: tab.sessionId, data: `${node} -e "let i=0;setInterval(()=>console.log('RCTICK '+i++),300)"\r` });
     const ticks = () => Math.max(-1, ...[...mobile.output.matchAll(/RCTICK (\d+)/g)].map((m) => Number(m[1])));
     await until(() => ticks() >= 2, 'commande lancée depuis le téléphone');
     console.log('✓ le téléphone pilote le terminal sans PC');

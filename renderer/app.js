@@ -702,6 +702,15 @@
     }
     items.push({ label: ctx.ws ? 'Ouvrir un autre workspace…' : 'Ouvrir un dossier comme workspace…', icon: '📂', hint: 'Ctrl+O', action: pickWorkspace });
     if (recentItems.length) items.push({ label: 'Workspaces récents', icon: '🕘', submenu: recentItems });
+    if (!currentOnly && ctx.remoteSupport) {
+      // La liste est relue : elle a pu changer depuis l'ouverture de la fenêtre.
+      const openRemote = (entry) => api.openRemoteWorkspace(entry).catch((error) => UI.toast(error.message, { kind: 'error' }));
+      const { remotes } = await api.context();
+      if (remotes.length) items.push({ label: 'Workspaces distants', icon: '🌐', submenu: remotes.map((entry) => ({
+        label: entry.name, hint: entry.target, icon: '◆', action: () => openRemote(entry),
+      })) });
+      items.push({ label: 'Nouveau workspace distant…', icon: '🌐', action: () => openRemote() });
+    }
     if (ctx.ws) items.push({ label: 'Fenêtre sans workspace', icon: '🗗', action: () => api.newWindow() });
     if (ctx.ws) { items.push('-'); items.push({ label: 'Fermer le workspace', icon: '✕', danger: true, action: () => api.closeWorkspace() }); }
     UI.menu(items, anchor?.getBoundingClientRect ? anchor : wsBadge);

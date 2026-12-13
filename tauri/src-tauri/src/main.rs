@@ -2,6 +2,7 @@
 
 mod assets;
 mod host;
+mod launch;
 mod native;
 mod remote;
 mod window;
@@ -33,6 +34,10 @@ fn requested_remote(root: &std::path::Path) -> Result<Option<remote::Remote>, St
 
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
+    // Lancé depuis l'écran de démarrage : c'est lui qui affiche l'erreur.
+    if launch::announce(Err(message)) {
+        std::process::exit(1);
+    }
     if std::env::var_os("ROBOTCONSOLE_QUIET").is_none() {
         rfd::MessageDialog::new().set_title("RobotConsole").set_description(message).show();
     }
@@ -56,6 +61,7 @@ fn main() {
             // En local, c'est main.js qui demande les fenêtres (reprise de la session précédente).
             if remote.is_some() {
                 window::open(app.handle(), "main", &serde_json::json!({ "title": title }))?;
+                launch::announce(Ok(()));
             }
             Ok(())
         })

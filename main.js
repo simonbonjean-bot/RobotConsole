@@ -132,6 +132,21 @@ function addRecent(ws) {
   writeJson(dataFile('recent.json'), list);
 }
 
+// Workspaces distants : seule la coquille Tauri sait les ouvrir (elle fournit « remoteShell »).
+const { remoteShell } = require('electron');
+const SshRemote = require('./main/ssh-remote');
+const remotes = SshRemote.createStore({
+  read: () => readJson(dataFile('remotes.json'), []),
+  write: (list) => writeJson(dataFile('remotes.json'), list),
+});
+const remoteList = () => (remoteShell ? remotes.list() : []);
+async function openRemote(entry) {
+  if (!remoteShell) throw new Error('Les workspaces distants demandent la version Tauri.');
+  const target = SshRemote.checkTarget(entry?.target);
+  await remoteShell.open(target, entry.folder);
+  return remotes.save({ ...entry, target });
+}
+
 function findWindow(ws, winId = 'main') {
   for (const w of windows.values()) if (sameWs(w.ws, ws) && w.winId === winId) return w;
   return null;
@@ -574,7 +589,7 @@ ipcMain.on('clip:write', (_e, text) => clipboard.writeText(String(text)));
 // ---------- Contexte de la fenêtre, état, réglages ----------
 ipcMain.handle('win:context', (e) => {
   const { ws, winId } = ctxOf(e);
-  return { winId: winId || 'main', ws: ws ? Workspace.load(ws) : null, recent: recent().map((p) => ({ root: p, ...pick(Workspace.load(p), ['name', 'seed']) })), home: os.homedir(), appName: APP_NAME };
+  return { winId: winId || 'main', ws: ws ? Workspace.load(ws) : null, recent: recent().map((p) => ({ root: p, ...pick(Workspace.load(p), ['name', 'seed']) })), remoteSupport: !!remoteShell, remotes: remoteList(), home: os.homedir(), appName: APP_NAME };
 });
 ipcMain.handle('skills:status', (e) => {
   const workspace = ctxOf(e).ws;
@@ -648,6 +663,13 @@ ipcMain.handle('win:focus', (_e, wcId) => {
   target.win.focus();
 });
 ipcMain.on('ws:open', (_e, root) => { if (root) createWindow({ ws: root }); });
+// Sans argument : l'écran de démarrage, où l'on crée un workspace distant.
+ipcMain.handle('ws:openRemote', async (_e, entry) => {
+  if (entry) { await openRemote(entry); return; }
+  if (!remoteShell) throw new Error('Les workspaces distants demandent la version Tauri.');
+  if (!splash || splash.isDestroyed()) createSplash();
+  else { splash.show(); splash.focus(); }
+});
 ipcMain.on('ws:navigate', (event, direction) => {
   if (direction !== -1 && direction !== 1) return;
   const current = ctxOf(event).ws;
@@ -891,6 +913,7 @@ ipcMain.handle('splash:info', () => {
     platform: `${os.type()} ${os.release()} · ${process.arch}`,
     dataDir: userData, theme: settings.theme || 'minuit', showSplash: settings.showSplash !== false, language: settings.language || 'auto',
     recent: recent().map(wsInfo),
+    remoteSupport: !!remoteShell, remotes: remoteList(),
     session: session.map((w) => ({ name: w.ws ? Workspace.load(w.ws).name : 'Sans workspace', secondary: w.winId && w.winId !== 'main' })),
   };
 });
@@ -921,6 +944,22 @@ ipcMain.on('splash:setShow', (_e, show) => {
   const s = readJson(dataFile('settings.json'), {}) || {};
   writeJson(dataFile('settings.json'), { ...s, showSplash: !!show });
 });
+// Les erreurs sont renvoyées à l'écran de démarrage, qui les affiche dans son dialogue.
+const answer = (task) => task.then((value) => ({ ok: true, value }), (error) => ({ ok: false, error: String(error.message || error) }));
+const openRemoteFromSplash = async (entry) => {
+  const saved = await openRemote(entry);
+  if (splash && !splash.isDestroyed()) splash.close();
+  return saved;
+};
+ipcMain.handle('splash:remoteList', (_e, target) => answer(SshRemote.list(target)));
+ipcMain.handle('splash:remoteCreate', (_e, entry) => answer((async () => {
+  const target = SshRemote.checkTarget(entry?.target);
+  const folder = await SshRemote.add(target, entry.folder, !!entry.create);
+  // Enregistré dès sa création : un échec d'ouverture ne doit pas le faire perdre.
+  return openRemoteFromSplash(remotes.save({ target, folder, name: entry.name }));
+})()));
+ipcMain.handle('splash:remoteOpen', (_e, entry) => answer(openRemoteFromSplash(entry)));
+ipcMain.on('splash:remoteForget', (_e, entry) => { if (entry) remotes.forget(entry); });
 ipcMain.on('splash:quit', () => app.quit());
 ipcMain.on('splash:minimize', () => splash?.minimize());
 

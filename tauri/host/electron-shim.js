@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 // « unload(window) » laisse la page enregistrer son état avant la destruction (version Tauri).
-module.exports = function createElectron({ root, post, native, exit, unload, onWindowOpen = () => {}, onWindowClose = () => {} }) {
+module.exports = function createElectron({ root, post, native, exit, unload, onWindowOpen = () => {}, onWindowClose = () => {}, remoteShell }) {
   const windows = [];
   let ids = 0;
 
@@ -71,13 +71,17 @@ module.exports = function createElectron({ root, post, native, exit, unload, onW
     static getFocusedWindow() { return windows.find((window) => window.focused) || windows[0] || null; }
     static fromWebContents(contents) { return windows.find((window) => window.webContents === contents) || null; }
     // Version Tauri : Rust charge déjà l'interface. Serveur : le démon ouvre la page de cette fenêtre.
-    loadFile() { setImmediate(() => { onWindowOpen(this); this.opened = true; this.emit('ready-to-show'); }); }
+    loadFile(file) {
+      this.page = path.basename(file, '.html');
+      setImmediate(() => { onWindowOpen(this); this.opened = true; this.emit('ready-to-show'); });
+    }
     // Avant « loadFile », la fenêtre n'existe pas encore côté natif : ses réglages partiront avec elle.
     native(op, args) { if (this.opened && !this.destroyed) native(op, { window: String(this.webContents.id), ...args }).catch(() => {}); }
     show() { this.native('winShow'); }
     focus() { this.native('winShow'); }
     restore() { this.native('winShow'); }
     maximize() { this.maximized = true; this.native('winMaximize'); }
+    minimize() { this.native('winMinimize'); }
     setTitle(title) { this.title = title; this.native('winTitle', { title }); }
     close() {
       if (this.destroyed || this.unloading) return;
@@ -126,7 +130,7 @@ module.exports = function createElectron({ root, post, native, exit, unload, onW
   };
 
   return {
-    app, ipcMain, BrowserWindow, dialog,
+    app, ipcMain, BrowserWindow, dialog, remoteShell,
     clipboard: { readText: () => native('clipboardRead'), writeText: (text) => native('clipboardWrite', { text }) },
     shell: {
       openExternal: (url) => native('openExternal', { url }),

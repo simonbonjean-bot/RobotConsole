@@ -14,4 +14,8 @@ contextBridge.exposeInMainWorld('splash', {
   setShow: (show) => ipcRenderer.send('splash:setShow', show),
   minimize: () => ipcRenderer.send('splash:minimize'),
   quit: () => ipcRenderer.send('splash:quit'),
+  remoteList: (target) => ipcRenderer.invoke('splash:remoteList', target),
+  remoteCreate: (entry) => ipcRenderer.invoke('splash:remoteCreate', entry),
+  remoteOpen: (entry) => ipcRenderer.invoke('splash:remoteOpen', entry),
+  remoteForget: (entry) => ipcRenderer.send('splash:remoteForget', entry),
 });

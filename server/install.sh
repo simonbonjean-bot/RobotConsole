@@ -16,7 +16,8 @@ command -v google-chrome >/dev/null || command -v chromium >/dev/null || command
 command -v claude >/dev/null || echo "Attention : la commande « claude » est absente du PATH."
 
 node_bin=$(command -v node)
-(cd "$root" && npm ci --omit=dev --no-audit --no-fund)
+# La dictée tourne sur le PC : inutile de télécharger les bibliothèques CUDA d'onnxruntime.
+(cd "$root" && ONNXRUNTIME_NODE_INSTALL=skip npm ci --omit=dev --no-audit --no-fund)
 
 # Un script plutôt qu'un lien : « ssh serveur commande » n'a souvent pas node dans son PATH.
 mkdir -p "$HOME/.local/bin"
