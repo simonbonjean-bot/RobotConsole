@@ -23,6 +23,8 @@ app.whenReady().then(async () => {
     for (const name of ['ui.js', 'robot.js', 'i18n-en.js', 'i18n.js', 'navigation.js']) {
       await win.webContents.executeJavaScript(fs.readFileSync(path.join(root, name), 'utf8') + '\n;void 0;');
     }
+    // Les attentes de ce test sont en français, quelle que soit la langue de la machine.
+    await win.webContents.executeJavaScript("I18n.setLang('fr'); void 0;");
     console.log(await win.webContents.executeJavaScript(`(async () => {
       const assert = (ok, message) => { if (!ok) throw new Error(message); };
       const tick = () => new Promise(requestAnimationFrame);

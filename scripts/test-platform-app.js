@@ -250,6 +250,8 @@ app.whenReady().then(async () => {
         };
         const reachable = (element) => !!pointFor(element);
         const click = (element) => {
+          // Une bulle de robot passagère peut recouvrir un bouton ; un clic la ferme, comme le ferait une personne.
+          if (!reachable(element)) document.querySelectorAll('.bubble').forEach((bubble) => bubble.click());
           if (!reachable(element)) {
             const bounds = element?.getBoundingClientRect();
             const covering = bounds && document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);

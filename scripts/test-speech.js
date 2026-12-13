@@ -12,7 +12,7 @@ const { SpeechVoice, voiceCommand } = require('../main/speech-voice');
 const { install, inspect, SKILLS } = require('./install-robot-skill');
 
 function fixture(t, deliver = async () => {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'robotconsole-speech-test-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'robotconsole-speech-test-')));
   const speech = new Speech({ userData: root, deliver });
   t.after(() => { speech.stop(); fs.rmSync(root, { recursive: true, force: true }); });
   return { speech, root };

@@ -14,7 +14,8 @@ const Services = require('../main/services');
 const env = { ROBOTCONSOLE_SESSION: 'p1', ROBOTCONSOLE_SPEECH_PIPE: 'pipe' };
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'robotconsole-actions-'));
+  // Chemin réel : sous macOS le dossier temporaire est un lien, et les commandes voient la cible.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'robotconsole-actions-')));
   fs.mkdirSync(path.join(root, '.robot'));
   const sessions = [
     { id: 'old|api', scope: `svc:${pathKey(root)}`, alive: false, exitCode: 1, started: 1 },

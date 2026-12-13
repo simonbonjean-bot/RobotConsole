@@ -139,7 +139,7 @@ app.whenReady().then(async () => {
       check(Settings.data.shortcuts.tabNext.length === 0, 'Disabling shortcut failed');
       Settings.set({ shortcuts: { ...Settings.data.shortcuts, tabPrevious: ['Ctrl+Alt+ArrowRight'] } });
       again.closest('.shortcut-controls').children[2].click();
-      check(Settings.data.shortcuts.tabNext.length === 0 && document.querySelector('.shortcut-status').textContent.includes('Déjà utilisé'), 'Restoring default accepted conflicting shortcut');
+      check(Settings.data.shortcuts.tabNext.length === 0 && document.querySelector('.shortcut-status').textContent.includes(I18n.t('Déjà utilisé par : {0}', '').trim()), 'Restoring default accepted conflicting shortcut');
       Settings.set({ shortcuts: { tabNext: [] } });
       again.closest('.shortcut-controls').children[2].click();
       check(!Object.hasOwn(Settings.data.shortcuts, 'tabNext'), 'Individual reset failed');
